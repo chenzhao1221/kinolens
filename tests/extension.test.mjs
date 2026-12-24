@@ -70,3 +70,36 @@ test("ordered chunk ACKs, no redirects, cancellation and HTTP failures",async t=
   status=503
   await assert.rejects(get(url,undefined,100),/NETWORK_TEMPORARY/)
 })
+
+test("deferred Douyin background tab accepts single allowlisted https src only", () => {
+  const dp = {href:"https://www.douyin.com/video/123", src:"https://v26-web.douyinvod.com/abc/video", width:0, height:0, duration:null, title:"T", deferred:true}
+  const plan = choose("dy:123", dp, [])
+  assert.equal(plan.files[0].url, dp.src)
+  assert.equal(plan.meta.duration, null)
+  assert.throws(() => choose("dy:123", {...dp, src:"blob:https://www.douyin.com/1"}, []), /AMBIGUOUS/)
+  assert.throws(() => choose("dy:123", {...dp, src:"https://evil.example/v.mp4"}, []), /DOMAIN_NOT_ALLOWED/)
+})
+
+test("Bilibili backupUrl CDN fallback matches captured track", () => {
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=2"
+  const vBase = "https://upos-sz-estgcos.bilivideo.com/77-100.m4s"
+  const vBak = "https://upos-sz-mirrorcos.bilivideo.com/77-100.m4s"
+  const aBak = "https://upos-sz-mirrorcos.bilivideo.com/77-200.m4s"
+  const cur = {...p, href, bv, cid:"77", current:"77", video:[vBase, vBak], audio:[aBak]}
+  const plan = choose(keyOf(href), cur, [{url:vBak}, {url:aBak}])
+  assert.equal(plan.meta.cid, "77")
+  assert.equal(plan.files[0].url, vBak)
+  assert.equal(plan.files[1].url, aBak)
+})
+
+test("deferred Bilibili background tab pairs same-playinfo CID track and ignores port backupUrl", () => {
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=2"
+  const v = "https://upos-sz-estgcos.bilivideo.com/upgcxcode/92/78/77/77-100.m4s"
+  const a = "https://upos-sz-estgcos.bilivideo.com/upgcxcode/92/78/77/77-200.m4s"
+  const badPort = "https://xy1.mcdn.bilivideo.cn:4483/77-100.m4s"
+  const cur = {...p, href, bv, cid:"77", current:"77", deferred:true, video:[badPort, v], audio:[a]}
+  const plan = choose(keyOf(href), cur, [{url:v}])
+  assert.equal(plan.files[0].url, v)
+  assert.equal(plan.files[1].url, a)
+  assert.throws(() => choose(keyOf(href), {...cur, deferred:false}, [{url:v}]), /AMBIGUOUS/)
+})

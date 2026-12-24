@@ -11,7 +11,8 @@
     "scripting",
     "declarativeNetRequest",
     "offscreen",
-    "tabs"
+    "tabs",
+    "webRequest"
   ],
   "host_permissions": [
     "https://www.douyin.com/*",
@@ -22,7 +23,9 @@
     "https://*.bytecdn.cn/*",
     "https://*.bilivideo.com/*",
     "https://*.bilivideo.cn/*",
-    "https://test-streams.mux.dev/*"
+    "https://test-streams.mux.dev/*",
+    "https://*.zjcdn.com/*",
+    "https://*.douyincdn.com/*"
   ],
   "background": {
     "service_worker": "worker.mjs",
