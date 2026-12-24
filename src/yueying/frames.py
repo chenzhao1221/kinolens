@@ -117,7 +117,7 @@ def _grab(video: str, t: float, out_path: str, width: int, timeout: float) -> bo
 
 
 def extract_one(video: str, t: float, out_path: str, width: int = 1280, label: str | None = None,
-                timeout: float = 60) -> bool:
+                timeout: float = 60, *, actual: list | None = None) -> bool:
     """Extract the single frame at `t` seconds into `out_path` (JPEG, at most `width` px wide).
 
     With `label` (e.g. "@03:15") it is burned bottom-left like the keyframes and saved at quality 88;
@@ -127,7 +127,16 @@ def extract_one(video: str, t: float, out_path: str, width: int = 1280, label: s
     d = os.path.dirname(out_path)
     if d:
         os.makedirs(d, exist_ok=True)
-    if not _grab(video, t, out_path, width, timeout):
+    if actual is not None:
+        p = ffm.run(["-ss", f"{t:.6f}", "-copyts", "-start_at_zero", "-protocol_whitelist", "file",
+                     "-i", video, "-map", "0:v:0", "-frames:v", "1", "-vf",
+                     f"showinfo,scale='min({width},iw)':-2", "-q:v", "3", out_path],
+                    check=False, timeout=timeout)
+        match = re.search(r"pts_time:\s*([0-9.eE+-]+)", p.stderr)
+        if not match or p.returncode or not os.path.isfile(out_path):
+            return False
+        actual.append(float(match[1]))
+    elif not _grab(video, t, out_path, width, timeout):
         return False
     if label:
         with Image.open(out_path) as im:

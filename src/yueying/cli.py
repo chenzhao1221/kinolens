@@ -130,7 +130,7 @@ def process(inp: str, out_dir, base: str, a) -> dict:
             log(f"[1/4] 本地文件 {video}")
             meta["title"] = os.path.splitext(os.path.basename(video))[0]
             out_dir = out_dir or os.path.join(base, slug(meta["title"]))
-            sub_files = find_sidecar_subs(video)
+            sub_files = [] if os.getenv("YUEYING_BRIDGE_INPUT") == "1" else find_sidecar_subs(video)
         out_dir = os.path.abspath(out_dir)
         os.makedirs(out_dir, exist_ok=True)
 

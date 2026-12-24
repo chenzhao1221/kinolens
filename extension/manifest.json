@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "阅影 · 视频研究助手（实验）",
+  "version": "0.1.0",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "nativeMessaging",
+    "downloads",
+    "storage",
+    "alarms",
+    "scripting",
+    "declarativeNetRequest",
+    "offscreen",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://www.douyin.com/*",
+    "https://v.douyin.com/*",
+    "https://www.bilibili.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.douyin.com/*",
+    "https://*.bytecdn.cn/*",
+    "https://*.bilivideo.com/*",
+    "https://*.bilivideo.cn/*",
+    "https://test-streams.mux.dev/*"
+  ],
+  "background": {
+    "service_worker": "worker.mjs",
+    "type": "module"
+  }
+}

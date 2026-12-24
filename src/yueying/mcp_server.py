@@ -409,10 +409,15 @@ class Job:
                     kwargs["creationflags"] = _NO_WINDOW
                 else:
                     kwargs["start_new_session"] = True
-                logger.info("job %s: %s", self.key, subprocess.list2cmdline(self.cmd))
+                if not self.options.get("browser"):
+                    logger.info("job %s: %s", self.key, subprocess.list2cmdline(self.cmd))
+                env = _child_env()
+                if self.options.get("browser"):
+                    env.pop("YUEYING_COOKIES_FROM_BROWSER", None)
+                    env.update(YUEYING_MANAGED_DIR=str(self.entry.parent), YUEYING_BRIDGE_INPUT="1")
                 proc = subprocess.Popen(self.cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                        errors="replace", env=_child_env(), **kwargs)
+                                        errors="replace", env=env, **kwargs)
                 with self._lock:
                     if self.kill_reason:                 # killed while spawning
                         _kill_tree(proc)
@@ -455,7 +460,8 @@ class Job:
                 # Callers that are waiting keep their own reference; the process-wide dict only needs
                 # the folder (for id/path resolution of custom output_dir entries), not the manifest.
                 with _JOBS_LOCK:
-                    _DONE_ENTRIES[self.key] = self.entry
+                    if not self.options.get("browser"):
+                        _DONE_ENTRIES[self.key] = self.entry
                     if JOBS.get(self.key) is self:
                         JOBS.pop(self.key, None)
             else:
@@ -1474,7 +1480,13 @@ def main(argv=None) -> int:
                          "ignore cookies and reject URLs")
     ap.add_argument("--model", default=os.environ.get("YUEYING_MODEL") or "auto", choices=list(models.MODEL_NAMES),
                     help="model to prepare with --setup (default auto)")
+    ap.add_argument("--browser", action="store_true", help="Edge bridge, five job-based tools only")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
+    if a.browser:
+        if a.local_only or a.setup:
+            ap.error("--browser is independent of --local-only and --setup")
+        from yueying.bridge.tools import serve
+        return serve(a.check)
     global _LOCAL_ONLY
     if a.local_only:
         _LOCAL_ONLY = True
