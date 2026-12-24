@@ -1,5 +1,14 @@
-"""语音识别：faster-whisper，本地离线；有 NVIDIA 显卡自动用 GPU，失败退回 CPU。"""
+"""语音识别：优先 Vulkan (whisper.cpp)，保留 faster-whisper 的 CPU/CUDA 显式选择。
+
+Device dispatch:
+  * "vulkan": explicit Vulkan backend only; failures raise with an actionable reason.
+  * "cuda" / "cpu": explicit original faster-whisper backend (optional extra ``asr``).
+  * "auto": prefers Vulkan when whisper-cli is available (AMD/Windows environment);
+    if Vulkan fails it tries the original backend if installed, and records the
+    device that actually ran.
+"""
 import glob
+import importlib.util
 import os
 import sys
 
@@ -21,8 +30,23 @@ def _add_cuda_dlls() -> None:
                 os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
 
 
-def pick_device(device: str):
-    """返回 (device, compute_type)。"""
+def _faster_whisper_available() -> bool:
+    try:
+        return importlib.util.find_spec("faster_whisper") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _vulkan_runtime_ready() -> bool:
+    try:
+        from .vulkan import backend as vk
+        return vk.runtime_ready()
+    except Exception:
+        return False
+
+
+def _pick_original_device(device: str):
+    """Original faster-whisper device picker (no Vulkan)."""
     if device in ("cuda", "cpu"):
         return device, ("float16" if device == "cuda" else "int8")
     try:
@@ -34,7 +58,29 @@ def pick_device(device: str):
     return "cpu", "int8"
 
 
+def pick_device(device: str):
+    """返回 (device, compute_type)。auto 优先就绪的 Vulkan，否则原后端自动选择。"""
+    dev = (device or "auto").strip().lower()
+    if dev == "vulkan":
+        return "vulkan", "f16"
+    if dev in ("cuda", "cpu"):
+        return dev, ("float16" if dev == "cuda" else "int8")
+    if _vulkan_runtime_ready():
+        return "vulkan", "f16"
+    return _pick_original_device("auto")
+
+
+def _require_faster_whisper() -> None:
+    if not _faster_whisper_available():
+        raise RuntimeError(
+            "faster-whisper 未安装（可选依赖组 asr，精简安装默认不包含）。"
+            "请安装：pip install -e \".[asr]\"（或 pip install \"yueying[asr]\"），"
+            "或改用 --device vulkan / auto 走本地 whisper-cli + GGML。"
+        )
+
+
 def _load(model_name: str, device: str, compute_type: str, log):
+    _require_faster_whisper()
     from faster_whisper import WhisperModel
     try:
         return WhisperModel(model_name, device=device, compute_type=compute_type)
@@ -71,15 +117,13 @@ def _chain(first, rest):
     yield from rest
 
 
-def transcribe(wav: str, model_name: str, device: str, language, duration: float, log=print) -> tuple:
-    """返回 (segments, info)。segments = [{start, end, text}]。
-
-    model_name may be "auto": large-v3-turbo on cuda, small on cpu (and small on cpu when the GPU trial fails).
-    info["model"] is the resolved name, info["requested_model"] what was asked for.
-    """
+def _transcribe_original(wav: str, model_name: str, device: str, language, duration: float, log=print,
+                         allow_fallback: bool = False) -> tuple:
+    """Original faster-whisper transcription path."""
+    _require_faster_whisper()
     _add_cuda_dlls()
     requested = model_name
-    dev, ct = pick_device(device)
+    dev, ct = _pick_original_device(device)
     model_name = resolve_model(requested, dev)
     log(f"  模型 {model_name}，设备 {dev} ({ct})；首次使用会下载模型，请耐心等待")
     model = gen = info = None
@@ -91,6 +135,11 @@ def transcribe(wav: str, model_name: str, device: str, language, duration: float
             gen = iter(gen)
             gen = _chain(next(gen, None), gen)
         except Exception as e:
+            if not allow_fallback:
+                raise RuntimeError(
+                    f"设备 cuda 不可用（{type(e).__name__}: {str(e)[:200]}）。"
+                    "请检查 CUDA 依赖（--extra cuda）或改用 --device cpu。"
+                ) from e
             log(f"  GPU 不可用（{type(e).__name__}: {str(e)[:150]}），退回 CPU")
             dev, ct = "cpu", "int8"
             model = None
@@ -113,7 +162,51 @@ def transcribe(wav: str, model_name: str, device: str, language, duration: float
                 last_pct = pct
                 log(f"  识别进度 {pct}%")
     return segs, {"language": info.language, "language_probability": float(info.language_probability),
-                  "model": model_name, "device": dev, "compute_type": ct, "requested_model": requested}
+                  "model": model_name, "device": dev, "compute_type": ct, "requested_model": requested,
+                  "engine": "faster-whisper"}
+
+
+def transcribe(wav: str, model_name: str, device: str, language, duration: float, log=print) -> tuple:
+    """返回 (segments, info)。segments = [{start, end, text}]。
+
+    Explicit device is honoured strictly (vulkan / cuda / cpu); "auto" prefers Vulkan
+    when whisper-cli is present, falls back to the installed faster-whisper backend,
+    and reports the device that actually ran in info["device"].
+    """
+    req = (device or "auto").strip().lower()
+    if req == "vulkan":
+        try:
+            from .vulkan import backend as vk
+            return vk.transcribe(wav, model_name, device, language, duration, log)
+        except Exception as e:
+            msg = str(e)
+            raise RuntimeError(
+                f"设备 vulkan 转写失败：{type(e).__name__}: {msg}\n"
+                "  请检查 whisper-cli 与本地 GGML 模型是否就绪（python -c \"from yueying.vulkan import paths; print(paths.describe_layout())\"），"
+                "或改用 --device cpu/auto（cpu 需要安装可选组 asr）。"
+            ) from e
+
+    if req == "auto" and _vulkan_runtime_ready():
+        try:
+            from .vulkan import backend as vk
+            return vk.transcribe(wav, model_name, device, language, duration, log)
+        except Exception as e:
+            log(f"  Vulkan 转写失败（{type(e).__name__}: {str(e)[:200]}），尝试已安装的原后端")
+
+    if req not in ("auto", "cpu", "cuda"):
+        raise ValueError(f"未知设备：{device!r}（可用：auto, vulkan, cuda, cpu）")
+
+    if not _faster_whisper_available():
+        if req == "auto":
+            raise RuntimeError(
+                "没有可用的语音识别后端：Vulkan 不可用或未就绪，且 faster-whisper 未安装。"
+                "请配置本地 whisper-cli + GGML 模型（--device vulkan/auto），或安装可选组 asr：pip install -e \".[asr]\"。"
+            )
+        raise RuntimeError(
+            f"设备 {req} 需要 faster-whisper（可选依赖组 asr），当前精简安装未包含。"
+            "请安装：pip install -e \".[asr]\"，或改用 --device vulkan / auto。"
+        )
+    return _transcribe_original(wav, model_name, req, language, duration, log, allow_fallback=(req == "auto"))
 
 
 def _cache_dir(model_name: str) -> str:
@@ -128,18 +221,29 @@ def _cache_dir(model_name: str) -> str:
 def prepare_model(model_name: str = "auto", device: str = "auto", log=print) -> dict:
     """Download (if needed) and load the model once, e.g. for `yueying mcp --setup`.
 
-    Returns {model, device, compute_type, cache_dir, requested_model}; falls back to CPU (and to
-    `small` when "auto" was requested) if loading on the GPU fails.
+    Returns {model, device, compute_type, cache_dir, requested_model}.
     """
+    req = (device or "auto").strip().lower()
+    if req == "vulkan" or (req == "auto" and _vulkan_runtime_ready()):
+        from .vulkan import backend as vk
+        try:
+            info = vk.prepare_model(model_name, log)
+            log(f"  模型 {info['model']}，设备 vulkan (f16)；推理走 {vk._device_name()}")
+            return info
+        except Exception as e:
+            if req == "vulkan":
+                raise RuntimeError(f"设备 vulkan 准备模型失败：{type(e).__name__}: {e}") from e
+            log(f"  Vulkan 准备模型失败（{type(e).__name__}: {str(e)[:160]}），尝试原后端")
+    _require_faster_whisper()
     _add_cuda_dlls()
-    dev, ct = pick_device(device)
+    dev, ct = _pick_original_device(req)
     name = resolve_model(model_name, dev)
     log(f"  模型 {name}，设备 {dev} ({ct})；首次使用会下载模型，请耐心等待")
     try:
         model = _load(name, dev, ct, log)
     except Exception as e:
-        if dev != "cuda":
-            raise
+        if dev != "cuda" or req != "auto":
+            raise RuntimeError(f"设备 {dev} 准备模型失败：{type(e).__name__}: {e}") from e
         log(f"  GPU 不可用（{type(e).__name__}: {str(e)[:150]}），退回 CPU")
         dev, ct = "cpu", "int8"
         name = resolve_model(model_name, dev)

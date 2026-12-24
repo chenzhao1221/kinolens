@@ -171,6 +171,44 @@ def extract(video: str, times: list, out_dir: str, width: int = 1280, dedupe: bo
     return frames
 
 
+def select_frames(video: str, duration: float, out_dir: str, *, profile: str = "lean",
+                  interval: float = None, max_frames: int = None, scene: float = 0.3,
+                  no_dedupe: bool = False, log=print, notes: list | None = None) -> tuple:
+    """Extract frames according to the profile; returns (frame_list, grids).
+
+    lean (default): no whole-video scene scan, no batch extraction and no contact sheets unless the
+    caller explicitly passes ``interval`` or ``max_frames`` (then evenly spaced frames are extracted,
+    dedupe still applies, still no grids).
+    full: historical behaviour — scene scan (with timeout degradation), dedupe, frames and grids.
+    Single-point extraction for on-demand frames lives in ``extract_one``.
+    """
+    profile = "full" if str(profile).lower() == "full" else "lean"
+    explicit = interval is not None or max_frames is not None
+    if profile == "lean" and not explicit:
+        return [], []
+    target = max_frames or default_target(duration, interval)
+    scenes = []
+    if profile == "full":
+        try:
+            scenes = scene_times(video, scene)
+        except ffm.MediaError as e:
+            if "timed out" not in str(e):
+                raise
+            # scene detection decodes every frame; on a huge file it can exceed its limit.
+            log("      场景检测超时，按固定间隔抽帧")
+            if notes is not None:
+                notes.append("scene detection timed out; keyframes are evenly spaced instead of at scene changes")
+            scenes = []
+        times = plan_times(duration, scenes, target)
+        log(f"      场景切换 {len(scenes)} 处，抽 {len(times)} 帧")
+    else:
+        times = plan_times(duration, [], target)
+        log(f"      精简模式跳过场景扫描，抽 {len(times)} 帧")
+    frame_list = extract(video, times, os.path.join(out_dir, "frames"), dedupe=not no_dedupe, log=log)
+    grids = make_grids(frame_list, out_dir) if profile == "full" else []
+    return frame_list, grids
+
+
 def make_grids(frames: list, out_dir: str, cols: int = 3, rows: int = 3, tile_w: int = 640) -> list:
     """把关键帧拼成总览图，一张图看 9 个画面，省得 AI 一张张翻。"""
     grids = []

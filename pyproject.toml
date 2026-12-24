@@ -26,15 +26,15 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-  "faster-whisper>=1.1",
-  "yt-dlp>=2025.1.1",
   "imageio-ffmpeg>=0.5",
   "pillow>=10.1",
   "mcp>=2.2,<3",
 ]
 
 [project.optional-dependencies]
-cuda = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
+asr = ["faster-whisper>=1.1", "av<19"]
+download = ["yt-dlp>=2025.1.1"]
+cuda = ["faster-whisper>=1.1", "av<19", "nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
 dev = ["pytest>=8", "anyio>=4.9", "mcp[cli]>=2.2,<3", "build", "twine"]
 
 [project.urls]
@@ -46,6 +46,7 @@ Changelog = "https://github.com/vsh5dvsch7-png/yueying/blob/main/CHANGELOG.md"
 
 [project.scripts]
 yueying = "yueying.cli:main"
+yueying-local = "yueying.managed:main"
 yueying-mcp = "yueying.mcp_server:main"
 
 [tool.setuptools.packages.find]

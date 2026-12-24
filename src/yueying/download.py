@@ -13,6 +13,19 @@ def is_url(s: str) -> bool:
     return s.startswith("http://") or s.startswith("https://")
 
 
+def require_yt_dlp():
+    """Import yt-dlp (optional group ``download``) or raise an actionable error."""
+    try:
+        import yt_dlp
+        return yt_dlp
+    except ImportError as e:
+        raise RuntimeError(
+            "下载功能需要可选依赖 yt-dlp（可选组 download），当前精简安装未包含。"
+            "请安装：pip install -e \".[download]\"（或 pip install \"yueying[download]\"）；"
+            "本地文件处理不需要该依赖。"
+        ) from e
+
+
 class _YtDlpLogger:
     """Routes yt-dlp's own output through our log(): warnings/errors always, debug only `[download]` lines.
 
@@ -58,7 +71,7 @@ def _pick_sub_langs(info: dict) -> tuple:
 
 def list_entries(url: str, cookies_from_browser=None, log=print) -> list:
     """链接是分 P / 合集 / 播放列表时，列出里面每个视频的链接和标题；普通链接就返回它自己。"""
-    import yt_dlp
+    yt_dlp = require_yt_dlp()
 
     opts = {"quiet": True, "no_warnings": True, "noplaylist": False, "extract_flat": "in_playlist",
             "logger": _YtDlpLogger(log), "socket_timeout": SOCKET_TIMEOUT}
@@ -77,7 +90,7 @@ def list_entries(url: str, cookies_from_browser=None, log=print) -> list:
 
 
 def download(url: str, out_dir: str, cookies_from_browser=None, log=print) -> dict:
-    import yt_dlp
+    yt_dlp = require_yt_dlp()
 
     os.makedirs(out_dir, exist_ok=True)
     common = {

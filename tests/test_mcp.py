@@ -8,6 +8,7 @@
 """
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -268,7 +269,7 @@ async def test_stdio_asr(TEST_ZH, out_root, tmp_path):
                                                         "wait_seconds": 900})
                 txt = _text(res)
                 assert txt.startswith("DONE video_id="), txt
-                assert "Text: local speech recognition (faster-whisper small on" in txt
+                assert re.search(r"Text: local speech recognition \((faster-whisper|whisper\.cpp) small on", txt), txt
                 assert "[00:" in txt
                 vid = txt.split("video_id=", 1)[1].split()[0]
                 res = await s.call_tool("get_transcript", {"video": vid, "start": "0", "max_chars": 1000})

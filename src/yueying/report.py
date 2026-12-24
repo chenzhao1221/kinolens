@@ -33,8 +33,8 @@ _T = {
         "src_none": "无",
         "src_subtitle": "字幕文件 {name}（{n} 条）",
         "src_subtitle_short": "字幕文件 {name}",
-        "src_asr": "本地语音识别 faster-whisper {model}（{device}），检测语言 {lang}（{p:.0%}），{n} 段",
-        "src_asr_short": "本地语音识别 faster-whisper {model}（{device}），检测语言 {lang}（{p:.0%}）",
+        "src_asr": "本地语音识别 {engine} {model}（{device}），检测语言 {lang}（{p:.0%}），{n} 段",
+        "src_asr_short": "本地语音识别 {engine} {model}（{device}），检测语言 {lang}（{p:.0%}）",
     },
     "en": {
         "source": "- Source: {src}",
@@ -55,8 +55,8 @@ _T = {
         "src_none": "none",
         "src_subtitle": "subtitle file {name} ({n} cues)",
         "src_subtitle_short": "subtitle file {name}",
-        "src_asr": "local speech recognition, faster-whisper {model} on {device}, detected {lang} ({p:.0%}), {n} segments",
-        "src_asr_short": "local speech recognition, faster-whisper {model} on {device}, detected {lang} ({p:.0%})",
+        "src_asr": "local speech recognition, {engine} {model} on {device}, detected {lang} ({p:.0%}), {n} segments",
+        "src_asr_short": "local speech recognition, {engine} {model} on {device}, detected {lang} ({p:.0%})",
     },
 }
 
@@ -80,10 +80,19 @@ def describe_text_source(text_source: dict, ui_lang: str = "zh") -> str:
         return t["src_subtitle"].format(name=name, n=n) if n is not None else t["src_subtitle_short"].format(name=name)
     if kind == "asr":
         kw = {"model": ts.get("model") or "", "device": ts.get("device") or "",
-              "lang": ts.get("language") or "", "p": float(ts.get("language_probability") or 0.0)}
+              "lang": ts.get("language") or "", "p": float(ts.get("language_probability") or 0.0),
+              "engine": asr_engine_name(ts)}
         n = ts.get("count")
         return t["src_asr"].format(n=n, **kw) if n is not None else t["src_asr_short"].format(**kw)
     return t["src_none"]
+
+
+def asr_engine_name(text_source: dict) -> str:
+    """Human-readable engine for an ASR text_source (Vulkan uses whisper.cpp)."""
+    ts = text_source or {}
+    if ts.get("engine"):
+        return str(ts["engine"])
+    return "whisper.cpp" if str(ts.get("device") or "").lower() == "vulkan" else "faster-whisper"
 
 
 def _srt_ts(t: float) -> str:
@@ -128,82 +137,114 @@ def _cjk(ch: str) -> bool:
     return bool(ch) and ("　" <= ch <= "鿿" or "가" <= ch <= "힯" or "＀" <= ch <= "￯")
 
 
+def _write_manifest_atomic(out_dir: str, manifest: dict) -> None:
+    """Write manifest.json via a temporary file in the same directory, then replace."""
+    final = os.path.join(out_dir, "manifest.json")
+    tmp = os.path.join(out_dir, "manifest.json.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=1)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, final)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def write_all(out_dir: str, meta: dict, segs: list, frames: list, grids: list, text_source: dict, *,
-              ui_lang: str = "zh", options: dict | None = None, notes: list[str] | None = None) -> dict:
-    """Write transcript.srt / transcript.txt / report.md and, LAST, manifest.json; returns the manifest.
+              ui_lang: str = "zh", options: dict | None = None, notes: list[str] | None = None,
+              profile: str = "full") -> dict:
+    """Write exports and manifest.json; returns the manifest.
+
+    profile="full"    keeps the historical outputs: transcript.srt, transcript.txt, report.md and manifest.json.
+    profile="lean"    writes ONLY manifest.json (atomically via temp file + same-directory replace);
+                      export fields (report/transcript_srt/transcript_txt) are omitted and
+                      frames/grids stay empty lists.  segments, text_source and metadata are kept.
 
     Manifest keys (0.1.x, untouched): title source duration width height text_source report transcript_srt
     transcript_txt grids frames segments chapters — all paths absolute.
     Additive since 0.2.0: schema=2, yueying_version, created_at (ISO 8601, local tz), ui_lang, options, out_dir,
-    uploader, and `notes` (English, only present when the run degraded somewhere, e.g. scene detection timed out).
+    uploader, has_audio (when known), and `notes` (English, only present when a step degraded).
     """
     out_dir = os.path.abspath(out_dir)
     os.makedirs(out_dir, exist_ok=True)
+    profile = "lean" if str(profile).lower() == "lean" else "full"
     t = _labels(ui_lang)
     ui_lang = "zh" if t is _T["zh"] else "en"
     text_source = dict(text_source or {"kind": "none"})
     text_source.setdefault("desc", describe_text_source(text_source, ui_lang))
     rel = lambda p: os.path.relpath(p, out_dir).replace("\\", "/")
+    opts = dict(options or {})
+    opts["profile"] = profile
 
-    with open(os.path.join(out_dir, "transcript.srt"), "w", encoding="utf-8") as f:
-        for i, s in enumerate(segs, 1):
-            f.write(f"{i}\n{_srt_ts(s['start'])} --> {_srt_ts(s['end'])}\n{s['text']}\n\n")
-    paras = paragraphs(segs)
-    with open(os.path.join(out_dir, "transcript.txt"), "w", encoding="utf-8") as f:
-        for p in paras:
-            f.write(f"[{fmt_time(p['start'])}] {p['text']}\n")
+    report = srt_path = txt_path = None
+    if profile == "full":
+        srt_path = os.path.join(out_dir, "transcript.srt")
+        with open(srt_path, "w", encoding="utf-8") as f:
+            for i, s in enumerate(segs, 1):
+                f.write(f"{i}\n{_srt_ts(s['start'])} --> {_srt_ts(s['end'])}\n{s['text']}\n\n")
+        paras = paragraphs(segs)
+        txt_path = os.path.join(out_dir, "transcript.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            for p in paras:
+                f.write(f"[{fmt_time(p['start'])}] {p['text']}\n")
 
-    lines = [f"# {meta.get('title') or os.path.basename(meta.get('source', ''))}", ""]
-    lines.append(t["source"].format(src=meta.get("url") or meta.get("source", "")))
-    if meta.get("uploader"):
-        lines.append(t["author"].format(author=meta["uploader"]))
-    lines.append(t["duration"].format(dur=fmt_time(meta.get("duration", 0)), w=meta.get("width", 0), h=meta.get("height", 0)))
-    lines.append(t["text_source"].format(desc=text_source.get("desc") or t["src_none"]))
-    lines.append(t["frames"].format(n=len(frames), g=len(grids)))
-    lines.append(t["files"])
-    lines.append("")
-    lines.append(t["hint"])
-    lines.append("")
-
-    if meta.get("description"):
-        lines += [t["description"], "", meta["description"].strip(), ""]
-    if meta.get("chapters"):
-        lines += [t["chapters"], ""]
-        for c in meta["chapters"]:
-            lines.append(f"- [{fmt_time(c['start'])}] {c['title']}")
+        lines = [f"# {meta.get('title') or os.path.basename(meta.get('source', ''))}", ""]
+        lines.append(t["source"].format(src=meta.get("url") or meta.get("source", "")))
+        if meta.get("uploader"):
+            lines.append(t["author"].format(author=meta["uploader"]))
+        lines.append(t["duration"].format(dur=fmt_time(meta.get("duration", 0)), w=meta.get("width", 0), h=meta.get("height", 0)))
+        lines.append(t["text_source"].format(desc=text_source.get("desc") or t["src_none"]))
+        lines.append(t["frames"].format(n=len(frames), g=len(grids)))
+        lines.append(t["files"])
+        lines.append("")
+        lines.append(t["hint"])
         lines.append("")
 
-    if grids:
-        lines += [t["overview"], ""]
-        for g in grids:
-            lines.append(t["grid"].format(file=rel(g["file"]), a=g["frames"][0], b=g["frames"][-1],
-                                          t1=fmt_time(g["from"]), t2=fmt_time(g["to"])))
-        lines.append("")
-    if frames:
-        lines += [t["frame_list"], "", t["table_head"], "|---|---|---|"]
-        for fr in frames:
-            lines.append(f"| {fr['index']} | {fmt_time(fr['time'])} | {rel(fr['file'])} |")
-        lines.append("")
-
-    lines += [t["transcript"], ""]
-    if paras:
-        for p in paras:
-            lines.append(f"[{fmt_time(p['start'])}] {p['text']}")
+        if meta.get("description"):
+            lines += [t["description"], "", meta["description"].strip(), ""]
+        if meta.get("chapters"):
+            lines += [t["chapters"], ""]
+            for c in meta["chapters"]:
+                lines.append(f"- [{fmt_time(c['start'])}] {c['title']}")
             lines.append("")
-    else:
-        lines.append(t["no_text"])
-        lines.append("")
 
-    report = os.path.join(out_dir, "report.md")
-    with open(report, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+        if grids:
+            lines += [t["overview"], ""]
+            for g in grids:
+                lines.append(t["grid"].format(file=rel(g["file"]), a=g["frames"][0], b=g["frames"][-1],
+                                              t1=fmt_time(g["from"]), t2=fmt_time(g["to"])))
+            lines.append("")
+        if frames:
+            lines += [t["frame_list"], "", t["table_head"], "|---|---|---|"]
+            for fr in frames:
+                lines.append(f"| {fr['index']} | {fmt_time(fr['time'])} | {rel(fr['file'])} |")
+            lines.append("")
+
+        lines += [t["transcript"], ""]
+        if paras:
+            for p in paras:
+                lines.append(f"[{fmt_time(p['start'])}] {p['text']}")
+                lines.append("")
+        else:
+            lines.append(t["no_text"])
+            lines.append("")
+
+        report = os.path.join(out_dir, "report.md")
+        with open(report, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
 
     manifest = {
         "title": meta.get("title"), "source": meta.get("url") or meta.get("source"),
         "duration": meta.get("duration"), "width": meta.get("width"), "height": meta.get("height"),
-        "text_source": text_source, "report": report,
-        "transcript_srt": os.path.join(out_dir, "transcript.srt"),
-        "transcript_txt": os.path.join(out_dir, "transcript.txt"),
+        "text_source": text_source,
         "grids": [g["file"] for g in grids],
         "frames": [{"index": f["index"], "time": f["time"], "file": f["file"]} for f in frames],
         "segments": segs, "chapters": meta.get("chapters") or [],
@@ -212,14 +253,19 @@ def write_all(out_dir: str, meta: dict, segs: list, frames: list, grids: list, t
         "yueying_version": __version__,
         "created_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "ui_lang": ui_lang,
-        "options": dict(options or {}),
+        "options": opts,
         "out_dir": out_dir,
         "uploader": meta.get("uploader") or "",     # URLs only (report.md prints it too); "" for local files
     }
+    if "has_audio" in meta:
+        manifest["has_audio"] = bool(meta["has_audio"])
+    if profile == "full":
+        manifest["report"] = report
+        manifest["transcript_srt"] = srt_path
+        manifest["transcript_txt"] = txt_path
     if notes:
         manifest["notes"] = [str(n) for n in notes]
-    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=1)
+    _write_manifest_atomic(out_dir, manifest)
     return manifest
 
 

@@ -39,6 +39,25 @@ def is_url(s: str) -> bool:
     return s.startswith("http://") or s.startswith("https://")
 
 
+def profile_of(manifest: dict) -> str:
+    """Result profile recorded in a manifest: 'lean' or 'full'.
+
+    Manifests written by full mode carry options.profile='full'; lean mode writes
+    options.profile='lean' and only manifest.json.  Legacy (0.1.x/early 0.2.x)
+    manifests have no profile and are treated as full results.
+    """
+    opts = manifest.get("options") if isinstance(manifest, dict) else None
+    if isinstance(opts, dict):
+        p = str(opts.get("profile") or "").strip().lower()
+        if p in ("lean", "full"):
+            return p
+    return "full"
+
+
+def is_lean(manifest: dict) -> bool:
+    return profile_of(manifest) == "lean"
+
+
 def slug(s: str, limit: int = 60) -> str:
     """Same rule as cli.slug (kept in sync by hand so store stays stdlib-only)."""
     s = re.sub(r"[\\/:*?\"<>|\s]+", "_", s).strip("._")
@@ -284,6 +303,7 @@ def list_entries(root: Path | None = None) -> list[dict]:
             "mtime": mtime,
             "size_bytes": dir_size(d),
             "source": m.get("source") or "",
+            "profile": profile_of(m),
         })
     out.sort(key=lambda e: e["mtime"], reverse=True)
     return out
