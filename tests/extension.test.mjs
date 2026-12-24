@@ -1,0 +1,72 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import {choose,keyOf,mediaURL} from "../extension/adapters/select.mjs"
+import {parse,stream,get} from "../extension/hls.mjs"
+
+const url = "https://test-streams.mux.dev/test/vod.m3u8"
+const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST"
+const p = {href:"https://www.douyin.com/video/123", src:"https://a.douyinvod.com/ok.mp4",
+           width:100, height:100, duration:1, title:"Title"}
+test("exact active video only, never preloads or blobs", () => {
+  const rows = [{url:"https://a.douyinvod.com/big.mp4", size:1e9},{url:p.src,size:10,requestHeaders:{Cookie:"private"}}]
+  const plan = choose("dy:123",p,rows)
+  assert.equal(plan.files[0].url,p.src)
+  assert(!JSON.stringify(plan).includes("private"))
+  for (const mod of [{aweme:"2"},{src:"blob:foo"},{src:"https://a.douyinvod.com/other.mp4"}]) {
+    assert.throws(()=>choose("dy:123",{...p,...mod},rows),/AMBIGUOUS/)
+  }
+  assert.equal(choose("short",p,rows).meta.key,"dy:123")
+  assert.throws(()=>choose("dy:432",p,rows),/AMBIGUOUS/)
+})
+test("Bilibili single play record bound to page and CID", () => {
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=2"
+  const video = ["https://up.bilivideo.com/77-100.m4s"], audio = ["https://up.bilivideo.com/77-200.m4s"]
+  const bad = ["https://up.bilivideo.com/79-200.m4s"]
+  const rows = [...video,...audio,...bad].map(url=>({url}))
+  const cur = {...p, href, bv, cid:"77",current:"77",video,audio}
+  assert.equal(choose(keyOf(href),cur,rows).meta.cid,"77")
+  for(const mod of [{audio:bad},{current:"78"},{playCid:"80"},{audio:[]},{href:href.replace("p=2","p=1")}])
+    assert.throws(()=>choose(keyOf(href),{...cur,...mod},rows),/AMBIGUOUS/)
+})
+test("VOD and fixed master", () => {
+  assert.equal(parse(playlist,url,"mux").parts[0],"https://test-streams.mux.dev/test/a.ts")
+  assert.equal(parse(playlist.replace("#EXTINF",'#EXT-X-MAP:URI="init.mp4"\n#EXTINF'),url,"mux").kind,"fmp4")
+  assert.equal(parse("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000\nv.m3u8",url,"mux").variant,
+    "https://test-streams.mux.dev/test/v.m3u8")
+})
+for (const tag of ["KEY:METHOD=AES-128","MEDIA:TYPE=AUDIO","BYTERANGE:5","DISCONTINUITY","PART:URI=x",
+                   "PLAYLIST-TYPE:EVENT",'MAP:URI="x"\n#EXT-X-MAP:URI="y"',"GAP","SKIP:SKIPPED-SEGMENTS=1"]) {
+  test("reject "+tag,()=>assert.throws(()=>parse(playlist.replace("#EXTINF","#EXT-X-"+tag+"\n#EXTINF"),url,"mux"),/UNSUPPORTED/))
+}
+test("no live streams, credentials, local hosts or cross-site segments", () => {
+  assert.throws(()=>parse(playlist.split("#EXT-X-ENDLIST")[0],url,"mux"))
+  for(const u of ["http://test-streams.mux.dev/a","https://foo@test-streams.mux.dev/a","//127.0.0.1/a",
+                  "//test-streams.mux.dev.evil.com/a","file:///something"]) {
+    assert.throws(()=>mediaURL(u,"mux",url))
+    assert.throws(()=>parse(playlist.replace("a.ts",u),url,"mux"))
+  }
+})
+test("ordered chunk ACKs, no redirects, cancellation and HTTP failures",async t=>{
+  const pieces = []
+  let status = 200
+  t.mock.method(globalThis,"fetch",async (u,opts)=>{
+    assert.equal(opts.redirect,"error")
+    assert.equal(opts.credentials,"omit")
+    return new Response(u===url?playlist:"123456789",{status})
+  })
+  const plan = {url,site:"mux",meta:{duration:4}}
+  const abort = new AbortController(), job = {signal:abort.signal,limit:12,chunk:4}
+  const end = await stream(plan,job,async m=>{
+    assert.equal(pieces.length,m.seq)
+    await new Promise(resolve=>setImmediate(resolve))
+    pieces.push(atob(m.data))
+  })
+  assert.equal(end.bytes,9)
+  assert.deepEqual(pieces,["1234","5678","9"])
+  let count = 0
+  await assert.rejects(stream(plan,job,async()=>{count++; abort.abort()}))
+  assert.equal(count,1)
+  for(status of [401,403]) await assert.rejects(get(url,undefined,100),/FAILED_DOWNLOAD_AUTH/)
+  status=503
+  await assert.rejects(get(url,undefined,100),/NETWORK_TEMPORARY/)
+})
