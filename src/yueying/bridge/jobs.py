@@ -14,6 +14,17 @@ from yueying import report
 from . import media
 from .policy import Failure, require, page, number
 
+
+def _write_diag(job_id, key, diag):
+    try:
+        p = Path.home() / '.yueying-bridge' / 'logs' / 'bridge-diag.jsonl'
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rec = {'ts': time.strftime('%Y-%m-%d %H:%M:%S'), 'job_id': job_id, 'key': key, 'diag': diag}
+        with p.open('a', encoding='utf8') as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + '\n')
+    except Exception:
+        pass
+
 FINAL = {"READY", "FAILED", "CANCELED"}
 LOST = "INTERRUPTED_BROWSER_CLOSED"
 INDEX = "INDEX_FAILED"
@@ -68,7 +79,7 @@ def clean(root):
     require(marker.read_text() == root.name and str(uuid.UUID(root.name, version=4)) == root.name)
     names = media.NAMES | {n + ".part" for n in media.NAMES}
     names |= {"stream.ts", "stream.mp4", "source.part.mp4", "source.mp4", "ready.json", "ready.tmp"}
-    for name in names | {"index/manifest.json", "index/.job", "index/.job.tmp"}:
+    for name in names | {"index/manifest.json", "index/.job", "index/.job.tmp", "index/audio.wav", "index/audio.wav.json", "index/audio.wav.txt", "index/audio.wav.srt"}:
         p = root / name
         if os.path.lexists(p):
             media.safe(p, True)
@@ -81,8 +92,8 @@ def clean(root):
 
 
 class Manager:
-    def __init__(self, cfg, link):
-        self.cfg, self.link = cfg, link
+    def __init__(self, cfg, link, cid_resolver=None):
+        self.cfg, self.link, self.cid_resolver = cfg, link, cid_resolver
         self.base = cfg.workspace / "jobs"
         self.base.mkdir(parents=True, exist_ok=True)
         media.safe(self.base)
@@ -134,12 +145,31 @@ class Manager:
                 del self.tasks[j.id]
             require(total + reserve <= self.cfg.capacity, "QUOTA_EXCEEDED")
 
+
+    def _check_bili_cid(self, key, cached_cid):
+        if not (key and key.startswith("bili:") and cached_cid):
+            return True
+        parts = key.split(":")
+        if len(parts) != 3:
+            return True
+        bv, p_num = parts[1], int(parts[2])
+        if self.cid_resolver is not None:
+            latest = self.cid_resolver(bv, p_num)
+            return latest is None or str(latest) == str(cached_cid)
+        return True
+
     def watch(self, url):
         canonical, key = page(url)
         with self.lock:
             self.sweep()
-            for j in self.tasks.values():
+            for j in list(self.tasks.values()):
                 if key and j.key == key and j.state not in {"FAILED", "CANCELED"} and not j.cancel.is_set():
+                    if j.state == "READY" and not self._check_bili_cid(key, j.cid):
+                        if not j.readers:
+                            with contextlib.suppress(Exception):
+                                clean(self.base / j.id)
+                            del self.tasks[j.id]
+                        continue
                     self._touch(j)
                     return j.brief()
             require(self.link.online.is_set(), "BRIDGE_OFFLINE")
@@ -284,6 +314,9 @@ class Manager:
                 if t == "CANCELED":
                     complete = True
                     raise Failure("CANCELED")
+                if t == "DIAG":
+                    _write_diag(j.id, j.key, msg.get("diag"))
+                    continue
                 if t == "PROGRESS":
                     if msg.get("state") in ("SNIFFING", "DOWNLOADING"):
                         j.state = msg["state"]

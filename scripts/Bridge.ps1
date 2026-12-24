@@ -8,9 +8,10 @@ param(
   [string]$Workspace = "$env:USERPROFILE\.yueying-bridge\cache",
   [string]$HostExe,
   [string]$FFprobe = 'ffprobe.exe',
-  [string]$Python = "$PSScriptRoot\..\.venv-lean\Scripts\python.exe"
+  [string]$Python
 )
 $ErrorActionPreference = 'Stop'
+if (!$Python) { $Python = Join-Path $PSScriptRoot '..\.venv-lean\Scripts\python.exe' }
 $root = "$env:USERPROFILE\.yueying-bridge"
 $stage = "$root\extension"
 $config = "$root\config.json"

@@ -16,7 +16,7 @@ def relay(extension, stdin, stdout):
         try:
             while True:
                 msg = receive(stdin.read)
-                require(msg.get("type") in {"PROGRESS", "FILE_READY", "CHUNK", "END",
+                require(msg.get("type") in {"PROGRESS", "DIAG", "FILE_READY", "CHUNK", "END",
                                             "CANCELED", "ERROR", "PONG", "PING"})
                 connected.wait()
                 write_pipe(handle, msg)

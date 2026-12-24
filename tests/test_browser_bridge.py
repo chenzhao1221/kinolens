@@ -312,3 +312,25 @@ def test_pipe(monkeypatch):
             assert s.active[3].wait(2)
     finally:
         s.close()
+
+
+def test_bili_stale_cid_eviction(mgr):
+    import uuid
+    from yueying.bridge.jobs import Task
+    url = "https://www.bilibili.com/video/BV1234567890/?p=2"
+    cid_state = {"cid": "45"}
+    mgr.cid_resolver = lambda bv, p: cid_state["cid"]
+    jid = str(uuid.uuid4())
+    root = mgr.base / jid
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".yueying").write_text(jid)
+    src = root / "source.mp4"
+    src.write_bytes(b"x")
+    (root / "ready.json").write_text("{}")
+    with mgr.lock:
+        mgr.tasks[jid] = Task(jid, "", "bili:BV1234567890:2", state="READY", cid="45", source=src)
+    assert mgr.watch(url)["job_id"] == jid
+    cid_state["cid"] = "99"
+    jid2 = mgr.watch(url)["job_id"]
+    assert jid2 != jid
+    assert jid not in mgr.tasks

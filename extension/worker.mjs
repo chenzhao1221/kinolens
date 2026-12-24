@@ -5,7 +5,7 @@ import {stream} from "./hls.mjs"
 let active, port
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const matched = (j, m) => j && j.job_id === m.job_id && j.attempt === m.attempt
-const ruleIds = [7101, 7102]
+const ruleIds = [7101, 7102, 7103]
 const dnr = chrome.declarativeNetRequest
 const codes = new Set(["DOMAIN_NOT_ALLOWED","CAT_CATCH_UNAVAILABLE","CAT_CATCH_TIMEOUT",
   "AMBIGUOUS_MEDIA","UNSUPPORTED_STREAM_TYPE","FAILED_DOWNLOAD_AUTH","FAILED_INTEGRITY_CHECK",
@@ -78,16 +78,71 @@ async function open(j) {
   await remember(j)
   send(j, {type:"PROGRESS", state:j.state})
 }
+
+function safeHost(u) {
+  try { return new URL(u).hostname } catch { return '' }
+}
+function safePathPrefix(u) {
+  try { return new URL(u).pathname.slice(0, 36) } catch { return '' }
+}
+function inspectDiag() {
+  const vids = [...document.querySelectorAll('video')].slice(0, 6).map(v => {
+    const r = v.getBoundingClientRect()
+    const s = v.currentSrc || ''
+    let srcKind = 'empty', srcHost = '', srcPathPrefix = ''
+    if (s.startsWith('blob:')) srcKind = 'blob'
+    else if (s.startsWith('https:')) {
+      srcKind = 'https'
+      try { const u = new URL(s); srcHost = u.hostname; srcPathPrefix = u.pathname.slice(0, 36) } catch {}
+    } else if (s) srcKind = s.split(':')[0].slice(0, 12)
+    return {
+      rs: v.readyState, ns: v.networkState, paused: v.paused, muted: v.muted,
+      w: Math.round(r.width), h: Math.round(r.height), vw: v.videoWidth, vh: v.videoHeight,
+      vis: getComputedStyle(v).visibility, dur: Number.isFinite(v.duration) ? Number(v.duration.toFixed(2)) : null,
+      srcKind, srcHost, srcPathPrefix, enc: !!v.mediaKeys,
+      aweme: v.closest('[data-aweme-id]')?.dataset?.awemeId || ''
+    }
+  })
+  const out = {
+    href: location.origin + location.pathname.slice(0, 64),
+    title: document.title.slice(0, 48),
+    visState: document.visibilityState,
+    readyState: document.readyState,
+    videoCount: document.querySelectorAll('video').length,
+    videos: vids
+  }
+  if (location.hostname === 'www.bilibili.com') {
+    const st = window.__INITIAL_STATE__
+    const info = st?.videoData
+    const p = Number(new URL(location.href).searchParams.get('p') || 1)
+    const play = window.__playinfo__?.data
+    out.bili = {
+      hasInit: !!st, hasPlay: !!play, bv: info?.bvid || '',
+      p, cid: String(info?.pages?.find(i => i.page === p)?.cid || ''),
+      current: String(st?.cid || info?.cid || ''),
+      playCid: String(play?.cid || ''),
+      vCount: (play?.dash?.video || []).length,
+      aCount: (play?.dash?.audio || []).length
+    }
+  }
+  return out
+}
+
 async function sniff(j) {
   const end = Date.now() + 25000
   let ambiguous = false
+  let lastErr = ''
+  let lastCatCount = 0
   do {
     await guard(j)
-    const rows = await cat(j.tabId)
-    if (rows.length) {
-      ambiguous = true
+    const catRows = await cat(j.tabId)
+    lastCatCount = catRows.length
+    const rows = j.observed.size ? [...catRows, ...j.observed.values()] : catRows
+    const curTab = rows.length ? null : await chrome.tabs.get(j.tabId).catch(() => null)
+    if (rows.length || curTab?.status === "complete") {
+      if (rows.length) ambiguous = true
       const [probe] = await chrome.scripting.executeScript({
-        target:{tabId:j.tabId}, world:"MAIN", func:inspectPlayer
+        target:{tabId:j.tabId}, world:'MAIN', func:inspectPlayer
       }).catch(() => [])
       if (probe?.result) {
         try {
@@ -95,12 +150,28 @@ async function sniff(j) {
           j.landed = plan.meta.key
           await guard(j)
           return plan
-        } catch (e) { if (e.message !== "AMBIGUOUS_MEDIA") throw e }
+        } catch (e) {
+          lastErr = e.message
+          if (e.message !== 'AMBIGUOUS_MEDIA') throw e
+        }
       }
     }
     await pause(350)
   } while (Date.now() < end)
-  fail(ambiguous ? "AMBIGUOUS_MEDIA" : "FAILED_SNIFF_TIMEOUT")
+  const tab = await chrome.tabs.get(j.tabId).catch(() => null)
+  const [diagProbe] = await chrome.scripting.executeScript({
+    target:{tabId:j.tabId}, world:'MAIN', func:inspectDiag
+  }).catch(() => [])
+  const obsSummary = [...j.observed.values()].slice(0, 15).map(r => ({
+    host: safeHost(r.url), path: safePathPrefix(r.url), type: String(r.type || '').split(';')[0],
+    status: r.status || 0, reqType: r.reqType || ''
+  }))
+  const allHosts = [...(j.seenHosts || [])].slice(0, 20)
+  send(j, {type:'DIAG', diag:{
+    tabStatus: tab?.status || '', catCount: lastCatCount, obsCount: j.observed.size,
+    obsSummary, allHosts, lastErr, dom: diagProbe?.result || null
+  }})
+  fail(ambiguous ? 'AMBIGUOUS_MEDIA' : 'FAILED_SNIFF_TIMEOUT')
 }
 function owned(j, d) {
   return d?.byExtensionId === chrome.runtime.id &&
@@ -108,6 +179,15 @@ function owned(j, d) {
     /[\\/](raw\.mp4|raw\.webm|audio\.m4s|video\.m4s)$/.test(d.filename)
 }
 async function download(j, plan) {
+  const referer = plan.site === "bili" ? "https://www.bilibili.com/" : plan.site === "dy" ? "https://www.douyin.com/" : ""
+  const domains = plan.site === "bili" ? ["bilivideo.com", "bilivideo.cn"] : plan.site === "dy" ? ["douyinvod.com", "douyin.com", "bytecdn.cn"] : []
+  if (referer && domains.length) {
+    await dnr.updateSessionRules({removeRuleIds:[7103], addRules:[{
+      id:7103, priority:3,
+      action:{type:"modifyHeaders", requestHeaders:[{header:"Referer", operation:"set", value:referer}]},
+      condition:{initiatorDomains:[chrome.runtime.id], requestDomains:domains, resourceTypes:["xmlhttprequest", "other"]}
+    }]})
+  }
   await chrome.offscreen.createDocument({url:"offscreen.html", reasons:["BLOBS"], justification:"限制跳转并核对下载字节"})
   const files = []
   let limit = j.limit
@@ -165,7 +245,7 @@ async function cleanup(j, recovered = false) {
 async function start(m) {
   const controller = new AbortController()
   const j = active = {...m, start:keyOf(m.url), controller, signal:controller.signal, port,
-    downloads:[], state:"OPENING_TAB", deadline:Date.now()+1800000}
+    downloads:[], observed:new Map(), seenHosts:new Set(), state:"OPENING_TAB", deadline:Date.now()+1800000}
   let error
   try {
     await chrome.alarms.create("timeout", {when:j.deadline})
@@ -233,3 +313,18 @@ chrome.storage.local.get("task").then(async ({task}) => {
   if (task) await cleanup(task, true)
   connect()
 })
+
+chrome.webRequest?.onResponseStarted.addListener(d => {
+  if (!active || d.tabId !== active.tabId) return
+  if (!d.url?.startsWith('https://')) return
+  const host = safeHost(d.url)
+  if (host && active.seenHosts.size < 40) active.seenHosts.add(host)
+  if (active.observed.size >= 200 || d.statusCode < 200 || d.statusCode >= 300) return
+  const ct = d.responseHeaders?.find(h => h.name?.toLowerCase() === 'content-type')?.value || ''
+  const low = ct.toLowerCase()
+  const isKnownCdn = /(?:^|\.)(douyinvod\.com|bilivideo\.com|bilivideo\.cn|zjcdn\.com|bytecdn\.cn|douyincdn\.com)$/.test(host)
+  const isMedia = d.type === 'media' || low.startsWith('video/') || low.startsWith('audio/') ||
+    low.includes('mpegurl') || low.includes('m4s') || /\.(mp4|webm|m4s|m3u8)(\?|$)/i.test(d.url) ||
+    (isKnownCdn && (low.includes('octet-stream') || low === ''))
+  if (isMedia) active.observed.set(d.url, {url:d.url, type:ct, status:d.statusCode, reqType:d.type})
+}, {urls:['https://*/*']}, ['responseHeaders'])
