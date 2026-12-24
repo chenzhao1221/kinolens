@@ -22,8 +22,8 @@ from yueying import frames as fr
 REPO = Path(__file__).resolve().parents[1]
 FIX = Path(__file__).parent / "fixtures" / "cli_baseline"
 OPTION_KEYS = {"model", "device", "lang", "interval", "frames", "scene", "no_dedupe", "no_frames",
-               "no_asr", "force_asr", "keep", "ui_lang"}
-NEW_KEYS = {"schema", "yueying_version", "created_at", "ui_lang", "options", "out_dir", "uploader"}
+               "no_asr", "force_asr", "keep", "ui_lang", "profile"}
+NEW_KEYS = {"schema", "yueying_version", "created_at", "ui_lang", "options", "out_dir", "uploader", "has_audio"}
 
 
 # tail of a placeholder path, e.g. <OUT>\frames\f001.jpg (JSON) or <OUT>/frames/f001.jpg (posix)
@@ -70,7 +70,7 @@ def _json_line(p: subprocess.CompletedProcess) -> dict:
 def test_no_asr_output_byte_identical_to_0_1_3(name, tmp_path, cli_env, TEST_MP4, TEST_ZH):
     src = (REPO / "test-media" / f"{name}.mp4").as_posix()      # same spelling as the baseline run
     out = str(tmp_path / "out")
-    p = run_cli([src, "--no-asr", "--out", out, "--json"], cli_env)
+    p = run_cli([src, "--no-asr", "--profile", "full", "--out", out, "--json"], cli_env)
     assert p.returncode == 0, p.stdout + p.stderr
     assert p.stderr == ""
     lines = p.stdout.splitlines()
@@ -88,7 +88,7 @@ def test_no_asr_output_byte_identical_to_0_1_3(name, tmp_path, cli_env, TEST_MP4
 
 def test_manifest_on_disk_has_schema_2_and_additive_keys(tmp_path, cli_env, TEST_MP4):
     out = str(tmp_path / "out")
-    p = run_cli([TEST_MP4.as_posix(), "--no-asr", "--out", out, "--json"], cli_env)
+    p = run_cli([TEST_MP4.as_posix(), "--no-asr", "--profile", "full", "--out", out, "--json"], cli_env)
     assert p.returncode == 0, p.stdout + p.stderr
     m = json.loads((Path(out) / "manifest.json").read_text(encoding="utf-8"))
 
@@ -98,7 +98,7 @@ def test_manifest_on_disk_has_schema_2_and_additive_keys(tmp_path, cli_env, TEST
     assert os.path.normcase(m["out_dir"]) == os.path.normcase(os.path.abspath(out))
     datetime.fromisoformat(m["created_at"])          # ISO 8601 with local offset
     assert set(m["options"]) == OPTION_KEYS
-    assert m["options"]["no_asr"] is True
+    assert m["options"]["no_asr"] is True and m["options"]["profile"] == "full"
     assert m["options"]["model"] == "large-v3-turbo" and m["options"]["device"] == "auto"
     assert m["options"]["scene"] == 0.3 and m["options"]["ui_lang"] == "zh"
     # every 0.1.x key is still there with the same value
@@ -116,7 +116,7 @@ def test_manifest_on_disk_has_schema_2_and_additive_keys(tmp_path, cli_env, TEST
 
 def test_ui_lang_en_yields_english_report(tmp_path, cli_env, TEST_MP4):
     out = str(tmp_path / "out")
-    p = run_cli([TEST_MP4.as_posix(), "--no-asr", "--ui-lang", "en", "--out", out, "--json"], cli_env)
+    p = run_cli([TEST_MP4.as_posix(), "--no-asr", "--profile", "full", "--ui-lang", "en", "--out", out, "--json"], cli_env)
     assert p.returncode == 0, p.stdout + p.stderr
     rep = (Path(out) / "report.md").read_text(encoding="utf-8")
     for s in ("# test\n", "- Source: ", "- Duration: 00:24, resolution 1280x720", "- Text source: none",
@@ -165,7 +165,7 @@ def test_write_all_keeps_paragraphs_api_and_fills_desc(tmp_path):
                          segs, [], [], {"kind": "subtitle", "file": "s.srt", "count": 3}, ui_lang="en",
                          options={"model": "auto"})
     assert m["text_source"]["desc"] == "subtitle file s.srt (3 cues)"
-    assert m["schema"] == 2 and m["options"] == {"model": "auto"} and m["ui_lang"] == "en"
+    assert m["schema"] == 2 and m["options"] == {"model": "auto", "profile": "full"} and m["ui_lang"] == "en"
     assert Path(m["report"]).read_text(encoding="utf-8").count("[00:00] 你好，世界") == 1
     assert (tmp_path / "transcript.txt").read_text(encoding="utf-8") == "[00:00] 你好，世界\n[00:09] again\n"
     assert os.path.isabs(m["out_dir"]) and os.path.isabs(m["transcript_srt"])
@@ -175,7 +175,7 @@ def test_write_all_keeps_paragraphs_api_and_fills_desc(tmp_path):
 
 def test_multi_input_still_writes_index(tmp_path, cli_env, TEST_MP4, TEST_ZH):
     out = str(tmp_path / "batch")
-    p = run_cli([TEST_MP4.as_posix(), TEST_ZH.as_posix(), "--no-asr", "--out", out, "--json"], cli_env)
+    p = run_cli([TEST_MP4.as_posix(), TEST_ZH.as_posix(), "--no-asr", "--profile", "full", "--out", out, "--json"], cli_env)
     assert p.returncode == 0, p.stdout + p.stderr
     index = (Path(out) / "index.md").read_text(encoding="utf-8")
     assert "# 阅影批量结果（2 个视频）" in index
@@ -190,7 +190,7 @@ def test_multi_input_still_writes_index(tmp_path, cli_env, TEST_MP4, TEST_ZH):
 def test_multi_input_failure_is_reported_and_exit_1(tmp_path, cli_env, TEST_MP4):
     out = str(tmp_path / "batch")
     missing = str(tmp_path / "nope.mp4")
-    p = run_cli([TEST_MP4.as_posix(), missing, "--no-asr", "--out", out, "--json"], cli_env)
+    p = run_cli([TEST_MP4.as_posix(), missing, "--no-asr", "--profile", "full", "--out", out, "--json"], cli_env)
     assert p.returncode == 1
     assert "失败：FileNotFoundError: 找不到文件：" in p.stdout
     index = (Path(out) / "index.md").read_text(encoding="utf-8")
@@ -285,7 +285,7 @@ def test_extract_one_writes_labelled_frame(tmp_path, TEST_MP4):
 
 def test_load_manifest_rebases_moved_and_copied_folder(tmp_path, cli_env, TEST_MP4):
     orig = tmp_path / "orig"
-    p = run_cli([TEST_MP4.as_posix(), "--no-asr", "--out", str(orig)], cli_env)
+    p = run_cli([TEST_MP4.as_posix(), "--no-asr", "--profile", "full", "--out", str(orig)], cli_env)
     assert p.returncode == 0, p.stdout + p.stderr
     # unchanged folder: paths untouched
     m0 = report.load_manifest(str(orig))
@@ -335,19 +335,21 @@ def test_load_manifest_handles_0_1_x_folder_without_out_dir(tmp_path):
 
 @pytest.mark.asr
 def test_model_auto_real_asr_run(tmp_path, cli_env, TEST_ZH):
-    """`--model auto` resolves in the child (cuda -> large-v3-turbo, cpu -> small); log lines unchanged."""
+    """`--model auto` resolves in the child (Vulkan -> large-v3-turbo, cuda -> large-v3-turbo, cpu -> small)."""
     out = str(tmp_path / "asr")
-    p = run_cli([TEST_ZH.as_posix(), "--out", out, "--model", "auto", "--json"], cli_env, timeout=1800)
+    p = run_cli([TEST_ZH.as_posix(), "--out", out, "--profile", "full", "--model", "auto", "--json"],
+                cli_env, timeout=1800)
     assert p.returncode == 0, p.stdout + p.stderr
-    assert re.search(r"^  模型 (large-v3-turbo，设备 cuda \(float16\)|small，设备 cpu \(int8\))；首次使用会下载模型，请耐心等待$",
+    assert re.search(r"^  模型 (large-v3-turbo，设备 (cuda \(float16\)|vulkan \(f16\))|small，设备 cpu \(int8\))",
                      p.stdout, re.M), p.stdout
     assert re.search(r"^  检测语言 zh（置信度 \d+%）$", p.stdout, re.M)
-    assert re.search(r"^  识别进度 \d+%$", p.stdout, re.M)
+    assert re.search(r"^  识别进度 \d+%$", p.stdout, re.M) or "设备 vulkan" in p.stdout
     assert "      没有可用字幕，做本地语音识别" in p.stdout
     m = _json_line(p)
     ts = m["text_source"]
     assert ts["kind"] == "asr" and ts["requested_model"] == "auto" and ts["model"] in ("large-v3-turbo", "small")
-    assert ts["count"] >= 1 and ts["desc"].startswith("本地语音识别 faster-whisper ")
+    assert ts["count"] >= 1 and (ts["desc"].startswith("本地语音识别 faster-whisper ")
+                                 or ts["desc"].startswith("本地语音识别 whisper.cpp "))
     assert not (Path(out) / "audio.wav").exists()
     txt = (Path(out) / "transcript.txt").read_text(encoding="utf-8")
     assert txt.startswith("[00:0")

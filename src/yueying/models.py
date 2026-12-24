@@ -27,7 +27,7 @@ def model_repo(model_name: str) -> str:
 
 
 def resolve_model(model_name: str, device: str) -> str:
-    """'auto' -> large-v3-turbo on cuda, small on cpu; any other name is returned unchanged."""
+    """'auto' -> large-v3-turbo on cuda/vulkan, small on cpu; any other name is returned unchanged."""
     if model_name == "auto":
-        return "large-v3-turbo" if device == "cuda" else "small"
+        return "large-v3-turbo" if device in ("cuda", "vulkan") else "small"
     return model_name

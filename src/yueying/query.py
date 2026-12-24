@@ -223,7 +223,8 @@ def text_description(manifest: dict) -> str:
         prob = ts.get("language_probability")
         detected = f"detected {lang} {prob:.0%}" if isinstance(prob, (int, float)) else f"detected {lang}"
         count = ts.get("count") or n
-        return (f"local speech recognition (faster-whisper {ts.get('model', '?')} on {ts.get('device', '?')}), "
+        engine = ts.get("engine") or ("whisper.cpp" if str(ts.get("device") or "").lower() == "vulkan" else "faster-whisper")
+        return (f"local speech recognition ({engine} {ts.get('model', '?')} on {ts.get('device', '?')}), "
                 f"{detected}, {count} segment" + ("s" if count != 1 else ""))
     reason = no_text_reason(manifest, short=True)
     return f"none ({reason})" if reason else "none"
@@ -242,6 +243,26 @@ def no_text_reason(manifest: dict, short: bool = False) -> str:
     if (ts.get("kind") or "none") != "none":
         return "empty" if short else "the subtitles/speech recognition produced no text"
     return "" if short else "no subtitles were found and no speech was recognised"
+
+
+def no_text_hint(manifest: dict) -> str:
+    """Follow-up hint when there is no transcript (frames on disk vs on-demand extraction)."""
+    if frames(manifest) or manifest.get("grids"):
+        return " Use get_frames to see the frames."
+    if manifest.get("width"):
+        return " Frames can be extracted on demand with get_frame_at."
+    return ""
+
+
+def _export_file(manifest: dict, key: str) -> bool:
+    """True when an export (report/transcript) is declared and present on disk (if folder is known)."""
+    p = manifest.get(key)
+    if not p:
+        return False
+    folder = manifest.get("out_dir")
+    if folder and os.path.isdir(str(folder)):
+        return os.path.isfile(str(p))
+    return True
 
 
 # --------------------------------------------------------------------------- overview (DONE)
@@ -266,7 +287,14 @@ def overview(manifest: dict, max_chars: int, *, video_id: str = "", cached: bool
 
     grids = list(manifest.get("grids") or [])
     fl = frames(manifest)
-    files = ["report.md", "transcript.txt", "transcript.srt", "manifest.json"]
+    files = []
+    if _export_file(manifest, "report"):
+        files.append("report.md")
+    if _export_file(manifest, "transcript_txt"):
+        files.append("transcript.txt")
+    if _export_file(manifest, "transcript_srt"):
+        files.append("transcript.srt")
+    files.append("manifest.json")
     if grids:
         names = [os.path.basename(str(g)) for g in grids]
         files.append(f"1 contact sheet ({names[0]})" if len(grids) == 1
@@ -296,8 +324,7 @@ def overview(manifest: dict, max_chars: int, *, video_id: str = "", cached: bool
             at = fmt_time(nxt)
             lines.append(f'TRUNCATED at {at} — continue with get_transcript(video="{vid}", start="{at}")')
     else:
-        lines.append(f"No transcript: {no_text_reason(manifest)}."
-                     + (" Use get_frames to see the frames." if grids else ""))
+        lines.append(f"No transcript: {no_text_reason(manifest)}." + no_text_hint(manifest))
     nxt_line = "Next: cite timestamps like (03:15)"
     if grids:
         nxt_line += f'; call get_frames(video="{vid}") to see the visuals'

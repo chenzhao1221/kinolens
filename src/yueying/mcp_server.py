@@ -36,7 +36,9 @@ from pydantic import Field  # noqa: E402
 from mcp.server.mcpserver import Context, Image, MCPServer  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 
-from yueying import __version__, models, query, store  # noqa: E402
+from yueying import __version__, managed, models, query, store  # noqa: E402
+
+_LOCAL_ONLY = False      # set by `yueying mcp --local-only` or env YUEYING_LOCAL_ONLY=1
 
 logger = logging.getLogger("yueying.mcp")
 _query = query      # tool parameters named `query` / `time` shadow these modules inside the tools
@@ -50,15 +52,20 @@ INSTRUCTIONS = (
     "video URL. If the reply starts with RUNNING, call watch_video again with the same video to keep "
     "waiting (it resumes the same job; never start a different video meanwhile). Answer from the "
     "transcript in the reply; use get_transcript for time ranges, search_transcript to find where "
-    "something is said, get_frames to see the visual storyline (3x3 contact sheets, read these before "
-    "single frames), and get_frame_at for one exact moment (code, slides, UI). Speech recognition "
-    "mis-hears names, numbers and code — trust on-screen text from frames over the transcript. Quote "
-    "the video with timestamps like (03:15). Images cost 1–2K tokens each; keep them few. Hosts that "
-    "can read local files may open report.md, grid_NN.jpg and frames/*.jpg at the paths given; hosts "
-    "that cannot (Claude Desktop) use get_frames / get_frame_at. In Claude Desktop and Cursor keep "
-    "wait_seconds at the default (45); in Claude Code or Cline you may pass wait_seconds up to 1500 "
-    "to get the result in one call."
+    "something is said, get_frame_at to look at one exact moment (frames are extracted on demand from "
+    "the original file), get_frames to see the visual storyline of a full run (3x3 contact sheets, read "
+    "these before single frames), and mode=\"full\"/\"frames\" when you need the complete keyframe "
+    "index. Speech recognition mis-hears names, numbers and code — trust on-screen text from frames "
+    "over the transcript. Quote the video with timestamps like (03:15). Images cost 1–2K tokens each; "
+    "keep them few. Hosts that can read local files may open report.md, grid_NN.jpg and frames/*.jpg at "
+    "the paths given (full mode); hosts that cannot (Claude Desktop) use get_frames / get_frame_at. In "
+    "Claude Desktop and Cursor keep wait_seconds at the default (45); in Claude Code or Cline you may "
+    "pass wait_seconds up to 1500 to get the result in one call."
 )
+
+
+def _local_only() -> bool:
+    return _LOCAL_ONLY or managed.local_only_enabled()
 
 
 # --------------------------------------------------------------------------- lifespan / server
@@ -190,12 +197,42 @@ def _model_candidates(model: str, device: str) -> list[str]:
         return ["large-v3-turbo"]
     if device == "cpu":
         return ["small"]
+    if device == "vulkan":
+        return ["large-v3-turbo"]
     return ["large-v3-turbo", "small"]
 
 
+def _vulkan_model_hint(model: str) -> str:
+    name = model if model != "auto" else "large-v3-turbo"
+    return "~" + models.MODEL_SIZES.get(name, "1 GB")
+
+
 def _model_cache_status(model: str, device: str) -> tuple[bool, str]:
-    """(cached, size hint) for the model(s) a request can resolve to."""
-    cands = _model_candidates(model, device)
+    """(cached, size hint) for the model(s) a request can resolve to.
+
+    Vulkan checks local GGML models + whisper-cli (never the Hugging Face cache); auto prefers
+    Vulkan when whisper-cli is installed, otherwise reports the HF cache of the original backend.
+    """
+    dev = (device or "auto").strip().lower()
+    if dev == "vulkan":
+        hint = _vulkan_model_hint(model)
+        try:
+            from yueying.vulkan import backend as vk
+            return vk.is_ready(model), hint
+        except Exception:
+            return False, hint
+    if dev == "auto":
+        try:
+            from yueying.vulkan import paths as vkpaths
+            if vkpaths.cli_ready():
+                from yueying.vulkan import backend as vk
+                hint = _vulkan_model_hint(model)
+                if model == "auto":
+                    hint += " (Vulkan) / ~480 MB (CPU)"
+                return vk.is_ready(model), hint
+        except Exception:
+            pass
+    cands = _model_candidates(model, dev)
     cached = any(_repo_cached(models.model_repo(c)) for c in cands)
     if model == "auto" and len(cands) > 1:
         hint = "~480 MB (CPU) / ~1.6 GB (GPU)"
@@ -250,11 +287,14 @@ def _child_env() -> dict:
     return env
 
 
-def build_command(src: str, entry: Path, *, mode: str = "full", language: str = "auto", model: str = "auto",
+def build_command(src: str, entry: Path, *, mode: str = "lean", language: str = "auto", model: str = "auto",
                   frame_interval_seconds: float | None = None, cookies_from_browser: str | None = None) -> list[str]:
+    local_only = _local_only()
+    profile = "full" if mode in ("full", "frames") else "lean"
     cmd = [sys.executable, "-m", "yueying.cli", src, "--out", str(entry), "--json",
            "--ui-lang", os.environ.get("YUEYING_LANG") or "en",
-           "--model", model, "--device", os.environ.get("YUEYING_DEVICE") or "auto"]
+           "--model", model, "--device", os.environ.get("YUEYING_DEVICE") or "auto",
+           "--profile", profile]
     if language and language != "auto":
         cmd += ["--lang", language]
     if mode == "transcript":
@@ -263,8 +303,10 @@ def build_command(src: str, entry: Path, *, mode: str = "full", language: str = 
         cmd.append("--no-asr")
     if frame_interval_seconds:
         cmd += ["--interval", str(frame_interval_seconds)]
-    if cookies_from_browser:
+    if cookies_from_browser and not local_only:
         cmd += ["--cookies-from-browser", cookies_from_browser]
+    if local_only:
+        cmd.append("--local-only")
     if os.environ.get("YUEYING_KEEP_SOURCE") == "1":
         cmd.append("--keep")
     return cmd
@@ -441,7 +483,7 @@ _ERR_CLASSES = [
                 r"(?i:\bcookies?\b)|members-only|(?i:\bpremium\b)|需要登录"), 2),
     (re.compile(r"Unsupported URL|HTTP Error 40\d|Video unavailable|is not a valid URL|DownloadError"), 3),
     (re.compile(r"huggingface|hf-mirror|HTTPSConnectionPool|ConnectionError|Max retries|SSLError|Read timed out"), 4),
-    (re.compile(r"CUDA|cudnn|cublas|out of memory|ctranslate2"), 5),
+    (re.compile(r"CUDA|cudnn|cublas|out of memory|ctranslate2|Vulkan|vulkan|whisper-cli|whisper\.cpp"), 5),
     (re.compile(r"Invalid data found|moov atom|could not find codec|ffmpeg .* failed|ffmpeg timed out|MediaError|"
                 r"ffmpeg 失败|ffmpeg 读不了"), 6),
 ]
@@ -512,13 +554,22 @@ def classify_error(lines, rc: int | None = None, kill_reason: str | None = None,
 
 # --------------------------------------------------------------------------- helpers
 def _covers(manifest: dict, mode: str) -> bool:
-    """Does a cached entry satisfy the requested mode?  (spec 4.5 step 4)"""
+    """Does a cached entry satisfy the requested mode?  (spec 4.5 step 4)
+
+    Lean results (manifest.json only, no whole-video frame index) satisfy mode="lean" and
+    "transcript" only — never "full" or "frames".  Full/legacy results keep the old rules and
+    also cover "lean"/"transcript" requests when their text is adequate.
+    """
     opts = manifest.get("options") or {}
+    lean = store.is_lean(manifest)
+    if lean and mode in ("full", "frames"):
+        return False
+    need = "transcript" if mode == "lean" else mode
     has_frames = bool(manifest.get("frames"))
-    frames_ok = (mode == "transcript" or has_frames or not manifest.get("width")
+    frames_ok = (need == "transcript" or has_frames or not manifest.get("width")
                  or (bool(opts) and not opts.get("no_frames")))
     kind = (manifest.get("text_source") or {}).get("kind") or "none"
-    text_ok = mode == "frames" or kind != "none" or not opts.get("no_asr")
+    text_ok = need == "frames" or kind != "none" or not opts.get("no_asr")
     return bool(frames_ok and text_ok)
 
 
@@ -589,17 +640,39 @@ def _manifest_files(entry: Path) -> list[Path]:
     return out
 
 
+def _user_source_inside(entry: Path) -> bool:
+    """True when the manifest's local source file lives inside this entry folder.
+
+    User local files are read-only: even an auto-named entry folder must not be removed
+    whole while it contains the user's original file.
+    """
+    try:
+        with open(entry / "manifest.json", encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return False
+    src = str((m or {}).get("source") or "") if isinstance(m, dict) else ""
+    if not src or store.is_url(src):
+        return False
+    try:
+        return _inside(Path(src), entry)
+    except OSError:
+        return False
+
+
 def _clear_entry(entry: Path) -> None:
     """Delete cached results for a refresh without ever wiping an arbitrary user folder.
 
-    Entries under the output root are removed whole.  Any other folder (custom output_dir) loses only the
-    files its manifest lists, the pipeline's scratch files/folders and then-empty frames/ directories."""
+    Entries under the output root are removed whole, UNLESS the entry contains the user's
+    original local source file (then only files yueying wrote are removed).  Any other folder
+    (custom output_dir) loses only the files its manifest lists, the pipeline's scratch
+    files/folders and then-empty frames/ directories."""
     if not entry.exists():
         return
-    if _is_entry_dir(entry):
+    if _is_entry_dir(entry) and not _user_source_inside(entry):
         _rmtree_retry(entry)
         return
-    logger.info("refresh: %s is outside the output root; removing only the files yueying wrote there", entry)
+    logger.info("refresh: %s is outside the output root or holds the user's source; removing only yueying files", entry)
     victims: list[Path] = _manifest_files(entry)
     victims += [entry / n for n in _ENTRY_SCRATCH]
     for v in victims:
@@ -666,8 +739,9 @@ def _not_found(x: str) -> str:
 
 
 def _no_frames(manifest: dict) -> str:
-    return (f"ERROR: {manifest.get('title') or 'this video'} has no keyframes (processed with mode=transcript, "
-            f'or audio-only). Run watch_video(video=..., refresh=true, mode="full") to extract them.')
+    return (f"ERROR: {manifest.get('title') or 'this video'} has no keyframes (lean/transcript result or audio-only). "
+            f"Use get_frame_at to extract a frame on demand from the original file, or run "
+            f'watch_video(video=..., refresh=true, mode="full") to build the full keyframe index.')
 
 
 def _fmt_size(n: int) -> str:
@@ -767,9 +841,9 @@ _VIDEO_DESC = "video_id, results folder, or the path/URL given to watch_video"
 async def watch_video(
     video: Annotated[str, Field(description="Absolute path to a local video/audio file, or a video page URL (YouTube, Bilibili, Douyin, Xiaohongshu, TikTok, Vimeo, X and other yt-dlp sites)")],
     ctx: Context,
-    mode: Annotated[Literal["full", "transcript", "frames"], Field(description="full = transcript + keyframes (default); transcript = no keyframes; frames = no speech recognition (platform subtitles still used)")] = "full",
+    mode: Annotated[Literal["lean", "full", "transcript", "frames"], Field(description="lean = transcript only, no keyframes (default; frames stay extractable on demand with get_frame_at); full = transcript + keyframes + report; transcript = transcript only; frames = keyframes only, no speech recognition (platform subtitles still used)")] = "lean",
     language: Annotated[Lang, Field(description="Spoken language; auto detects it. Set it when you know it for better accuracy")] = "auto",
-    model: Annotated[Model, Field(description="Whisper model used only when the video has no subtitles. auto = large-v3-turbo on an NVIDIA GPU, small on CPU")] = "auto",
+    model: Annotated[Model, Field(description="Whisper model used only when the video has no subtitles. auto = large-v3-turbo on Vulkan/NVIDIA GPU, small on CPU")] = "auto",
     frame_interval_seconds: Annotated[float | None, Field(ge=0.5, le=120, description="Approximate seconds between keyframes; None = automatic by duration (2–20 s). Use 2 for code/slide-heavy screencasts")] = None,
     cookies_from_browser: Annotated[Browser | None, Field(description="Reuse a browser login for HD or member-only Bilibili / sign-in-gated YouTube. Close Chrome first on Windows")] = None,
     output_dir: Annotated[str | None, Field(description="Absolute folder for the results; default $YUEYING_OUT_DIR/<name>-<id>")] = None,
@@ -792,14 +866,27 @@ async def _watch_video(video, ctx, mode, language, model, frame_interval_seconds
     src = (video or "").strip().strip('"')
     if not src:
         return "ERROR: file not found: (empty). Pass an absolute path to an existing video file."
-    if not store.is_url(src):
+    local_only = _local_only()
+    if store.is_url(src):
+        if local_only:
+            return ("ERROR: this yueying server runs in managed-local mode and only accepts local files; "
+                    "URL downloads are disabled.")
+    else:
         p = Path(src).expanduser()
         if not p.is_file():
             return f"ERROR: file not found: {src}. Pass an absolute path to an existing video file."
-        src = store.local_path(str(p))          # same normalisation as store.source_key / store.resolve
+        if local_only:
+            try:
+                src = managed.validate_managed_local(src)
+            except Exception as e:
+                return f"ERROR: {e}"
+        else:
+            src = store.local_path(str(p))          # same normalisation as store.source_key / store.resolve
     if model == "auto" and os.environ.get("YUEYING_MODEL"):
         model = os.environ["YUEYING_MODEL"].strip() or "auto"
-    if not cookies_from_browser and os.environ.get("YUEYING_COOKIES_FROM_BROWSER"):
+    if local_only:
+        cookies_from_browser = None
+    elif not cookies_from_browser and os.environ.get("YUEYING_COOKIES_FROM_BROWSER"):
         cookies_from_browser = os.environ["YUEYING_COOKIES_FROM_BROWSER"].strip() or None
 
     # 2. key / entry
@@ -937,7 +1024,7 @@ def get_transcript(
         title = m.get("title") or entry.name
         reason = query.no_text_reason(m)
         if reason:
-            return f"No transcript: {reason}." + (" Use get_frames to see the frames." if m.get("grids") else "")
+            return f"No transcript: {reason}." + query.no_text_hint(m)
         duration = float(m.get("duration") or 0)
         text, nxt = query.transcript_text(m, t0, t1, format, max_chars)
         if not text:
@@ -981,7 +1068,7 @@ def search_transcript(
         title = m.get("title") or entry.name
         reason = _query.no_text_reason(m)
         if reason:
-            return f"No transcript: {reason}." + (" Use get_frames to see the frames." if m.get("grids") else "")
+            return f"No transcript: {reason}." + _query.no_text_hint(m)
         q = (query or "").strip()
         if not q:
             return "ERROR: query is empty."
@@ -1382,9 +1469,15 @@ def main(argv=None) -> int:
     ap.add_argument("--version", action="store_true", help="print the version and exit")
     ap.add_argument("--setup", action="store_true",
                     help="probe the GPU, download the speech model, run a smoke test and print client config JSON")
+    ap.add_argument("--local-only", action="store_true",
+                    help="managed-local mode: accept only local files (optional YUEYING_MANAGED_DIR root), "
+                         "ignore cookies and reject URLs")
     ap.add_argument("--model", default=os.environ.get("YUEYING_MODEL") or "auto", choices=list(models.MODEL_NAMES),
                     help="model to prepare with --setup (default auto)")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
+    global _LOCAL_ONLY
+    if a.local_only:
+        _LOCAL_ONLY = True
 
     if a.version:
         _out(_check_line())

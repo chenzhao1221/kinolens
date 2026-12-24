@@ -128,6 +128,7 @@ def test_parse_line_plain(line):
 def _replay_job(tmp_path, monkeypatch, *, create_manifest=True, model_cached=True):
     """Run a Job whose child just prints the fixture; the entry gets the fixture's manifest as manifest.json."""
     hub = tmp_path / "hub"
+    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(tmp_path / "no-vulkan"))
     if model_cached:
         snap = hub / "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo" / "snapshots" / "abc"
         snap.mkdir(parents=True)
@@ -184,6 +185,7 @@ def test_job_model_not_cached_message(tmp_path, monkeypatch):
 def test_model_cache_status(tmp_path, monkeypatch):
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(tmp_path / "no-vulkan"))
     assert S._model_cache_status("small", "auto") == (False, "~480 MB")
     assert S._model_cache_status("auto", "auto") == (False, "~480 MB (CPU) / ~1.6 GB (GPU)")
     snap = hub / "models--Systran--faster-whisper-small" / "snapshots" / "h"
@@ -326,12 +328,13 @@ def test_build_command(monkeypatch):
                           frame_interval_seconds=2.0, cookies_from_browser="edge")
     assert cmd[:3] == [sys.executable, "-m", "yueying.cli"]
     assert cmd[3:] == ["C:/v.mp4", "--out", os.path.join("C:/out", "e").replace("/", os.sep) if os.name == "nt" else "C:/out/e",
-                       "--json", "--ui-lang", "en", "--model", "small", "--device", "auto", "--lang", "zh",
-                       "--no-asr", "--interval", "2.0", "--cookies-from-browser", "edge"]
+                       "--json", "--ui-lang", "en", "--model", "small", "--device", "auto", "--profile", "full",
+                       "--lang", "zh", "--no-asr", "--interval", "2.0", "--cookies-from-browser", "edge"]
     monkeypatch.setenv("YUEYING_KEEP_SOURCE", "1")
     monkeypatch.setenv("YUEYING_DEVICE", "cpu")
     cmd = S.build_command("https://youtu.be/abc12345", Path("C:/out/e"), mode="transcript")
     assert "--no-frames" in cmd and "--keep" in cmd and cmd[cmd.index("--device") + 1] == "cpu"
+    assert cmd[cmd.index("--profile") + 1] == "lean"
     assert "--lang" not in cmd and "--interval" not in cmd
 
 

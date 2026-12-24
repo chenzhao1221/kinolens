@@ -50,6 +50,18 @@ def REF_DEMO() -> Path:
     return _need(MEDIA / "out_demo" / "manifest.json")
 
 
+@pytest.fixture(scope="session")
+def NOAUDIO_MP4(tmp_path_factory) -> Path:
+    """Video-only test sample (no audio track), generated from test.mp4 with ffmpeg -an."""
+    src = MEDIA / "test.mp4"
+    if not src.exists():
+        pytest.skip(f"test media missing: {src}")
+    out = tmp_path_factory.mktemp("noaudio") / "test_noaudio.mp4"
+    from yueying import ffm
+    ffm.run(["-i", str(src), "-c", "copy", "-an", str(out)], timeout=120)
+    return out
+
+
 @pytest.fixture
 def ref_zh(REF_ZH) -> Path:
     return REF_ZH

@@ -6,19 +6,20 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
 
-from . import __version__, ffm, subs, frames as fr, report
+from . import __version__, ffm, managed, subs, frames as fr, report
 from .download import is_url, download, list_entries
 
 # manifest keys that never appear in the --json stdout line (keeps it byte-identical to 0.1.x)
 _JSON_SKIP = frozenset({"segments", "schema", "yueying_version", "created_at", "options", "ui_lang", "out_dir",
-                        "uploader", "notes"})
+                        "uploader", "notes", "has_audio"})
 # nested text_source keys that are new in 0.2.0 (manifest.json keeps them; the stdout line does not)
-_JSON_SKIP_TEXT_SOURCE = frozenset({"count", "requested_model"})
+_JSON_SKIP_TEXT_SOURCE = frozenset({"count", "requested_model", "engine"})
 # argparse fields recorded in manifest["options"]
 _OPTION_KEYS = ("model", "device", "lang", "interval", "frames", "scene", "no_dedupe", "no_frames",
-                "no_asr", "force_asr", "keep", "ui_lang")
+                "no_asr", "force_asr", "keep", "ui_lang", "profile")
 
 
 def log(msg: str) -> None:
@@ -108,11 +109,16 @@ def process(inp: str, out_dir, base: str, a) -> dict:
     tmp_dir = wav = None
     ui_lang = getattr(a, "ui_lang", None) or "zh"
     notes: list[str] = []          # degraded steps, recorded in manifest["notes"] (English)
+    local_only = bool(getattr(a, "local_only", False))
+    profile = "lean" if str(getattr(a, "profile", None) or "lean").lower() == "lean" else "full"
+    cookies = None if local_only else getattr(a, "cookies_from_browser", None)
     try:
         if is_url(inp):
+            if local_only:
+                raise ValueError(f"受管本地入口仅接收本地文件，不接受链接：{inp}")
             log(f"[1/4] 下载 {inp}")
             tmp_dir = os.path.join(out_dir or base, "_download")
-            downloaded = download(inp, tmp_dir, a.cookies_from_browser, log)
+            downloaded = download(inp, tmp_dir, cookies, log)
             video = downloaded["video"]
             meta.update({k: downloaded[k] for k in ("title", "uploader", "url", "description", "chapters", "language")})
             out_dir = out_dir or os.path.join(base, slug(meta["title"]))
@@ -138,21 +144,31 @@ def process(inp: str, out_dir, base: str, a) -> dict:
         # ---- 文字 ----
         segs, text_source = [], {"kind": "none"}
         log("[2/4] 文字")
-        if not a.force_asr:
-            if not sub_files and info["subtitle_streams"]:
-                emb = os.path.join(out_dir, "embedded.srt")
-                if ffm.extract_embedded_subtitle(video, emb):
-                    sub_files = [emb]
-            for sf in sub_files:
-                try:
-                    segs = subs.parse_file(sf)
-                except Exception as e:
-                    log(f"      字幕 {os.path.basename(sf)} 解析失败：{e}")
-                    continue
-                if segs:
-                    text_source = {"kind": "subtitle", "file": sf, "count": len(segs)}
-                    log(f"      用字幕 {os.path.basename(sf)}，{len(segs)} 条")
-                    break
+        tmp_sub_dir = None
+        try:
+            if not a.force_asr:
+                if not sub_files and info["subtitle_streams"]:
+                    if profile == "lean":
+                        tmp_sub_dir = tempfile.mkdtemp(prefix="yueying-sub-")
+                        emb = os.path.join(tmp_sub_dir, "embedded.srt")
+                    else:
+                        emb = os.path.join(out_dir, "embedded.srt")
+                    if ffm.extract_embedded_subtitle(video, emb):
+                        sub_files = [emb]
+                for sf in sub_files:
+                    try:
+                        segs = subs.parse_file(sf)
+                    except Exception as e:
+                        log(f"      字幕 {os.path.basename(sf)} 解析失败：{e}")
+                        continue
+                    if segs:
+                        recorded = os.path.basename(sf) if tmp_sub_dir else sf
+                        text_source = {"kind": "subtitle", "file": recorded, "count": len(segs)}
+                        log(f"      用字幕 {os.path.basename(sf)}，{len(segs)} 条")
+                        break
+        finally:
+            if tmp_sub_dir:
+                shutil.rmtree(tmp_sub_dir, ignore_errors=True)
         if not segs and not a.no_asr:
             if not info["has_audio"]:
                 log("      没有音轨，跳过语音识别")
@@ -174,30 +190,22 @@ def process(inp: str, out_dir, base: str, a) -> dict:
         log("[3/4] 画面")
         if a.no_frames or not info["width"]:
             log("      跳过")
+        elif profile == "lean" and a.interval is None and a.frames is None:
+            log("      精简模式跳过场景扫描与抽帧（可按需取帧）")
         else:
-            target = a.frames or fr.default_target(meta["duration"], a.interval)
-            try:
-                scenes = fr.scene_times(video, a.scene)
-            except ffm.MediaError as e:
-                if "timed out" not in str(e):
-                    raise
-                # scene detection decodes every frame; on a huge file it can exceed its limit.
-                # Degrade to evenly spaced frames instead of losing the whole run (0.1.x had no limit),
-                # and say so in the manifest (spec 3.3 would fail the run; see CHANGELOG 0.2.0).
-                log("      场景检测超时，按固定间隔抽帧")
-                notes.append("scene detection timed out; keyframes are evenly spaced instead of at scene changes")
-                scenes = []
-            times = fr.plan_times(meta["duration"], scenes, target)
-            log(f"      场景切换 {len(scenes)} 处，抽 {len(times)} 帧")
-            frame_list = fr.extract(video, times, os.path.join(out_dir, "frames"), dedupe=not a.no_dedupe, log=log)
-            grids = fr.make_grids(frame_list, out_dir)
+            frame_list, grids = fr.select_frames(
+                video, meta["duration"], out_dir, profile=profile, interval=a.interval,
+                max_frames=a.frames, scene=a.scene, no_dedupe=a.no_dedupe, log=log, notes=notes)
 
         # ---- 报告 ----
         log("[4/4] 写报告")
         manifest = report.write_all(out_dir, meta, segs, frame_list, grids, text_source,
-                                    ui_lang=ui_lang, options=_options_dict(a), notes=notes)
+                                    ui_lang=ui_lang, options=_options_dict(a), notes=notes, profile=profile)
         log(f"完成，用时 {time.time() - t0:.0f} 秒")
-        log(f"报告：{manifest['report']}")
+        if manifest.get("report"):
+            log(f"报告：{manifest['report']}")
+        else:
+            log(f"索引：{os.path.join(out_dir, 'manifest.json')}")
         return manifest
     finally:
         _cleanup(wav, None if getattr(a, "keep", False) else tmp_dir)
@@ -211,7 +219,8 @@ def write_index(base: str, results: list) -> str:
             lines.append(f"- ✗ {r['input']}：失败，{r['error']}")
         else:
             m = r["manifest"]
-            rel = os.path.relpath(m["report"], base).replace("\\", "/")
+            target = m.get("report") or os.path.join(m.get("out_dir") or base, "manifest.json")
+            rel = os.path.relpath(target, base).replace("\\", "/")
             lines.append(f"- {m.get('title')}（{fr.fmt_time(m.get('duration') or 0)}）：[{rel}]({rel})")
     path = os.path.join(base, "index.md")
     with open(path, "w", encoding="utf-8") as f:
@@ -247,7 +256,12 @@ def main(argv=None) -> int:
     ap.add_argument("--lang", help="语音语言代码，如 zh / en / ja；默认自动检测")
     ap.add_argument("--model", default="large-v3-turbo",
                     help="whisper 模型：tiny/base/small/medium/large-v3/large-v3-turbo（默认）/auto（有显卡 large-v3-turbo，否则 small）")
-    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"], help="识别设备，默认有显卡用显卡")
+    ap.add_argument("--device", default="auto", choices=["auto", "vulkan", "cuda", "cpu"],
+                    help="识别设备：auto（默认，AMD 环境优先 Vulkan，失败再试原后端）/ vulkan / cuda / cpu")
+    ap.add_argument("--profile", default="lean", choices=["lean", "full"],
+                    help="输出档位：lean（默认，只写 manifest.json，跳过场景扫描/批量抽帧/九宫格）或 full（完整报告与关键帧）")
+    ap.add_argument("--local-only", action="store_true",
+                    help="受管本地文件入口：只接受本地文件（可用 YUEYING_MANAGED_DIR 限定目录），拒绝链接并忽略 cookie 参数")
     ap.add_argument("--interval", type=float, metavar="秒", help="大约每隔几秒抽一帧（默认按时长自动：1 分钟内 2 秒，3 分钟内 3 秒，10 分钟内 6 秒，30 分钟内 12 秒，更长 20 秒）")
     ap.add_argument("--frames", type=int, help="最多抽多少关键帧（默认按时长自动，上限 150）")
     ap.add_argument("--scene", type=float, default=0.3, help="场景切换灵敏度 0~1，越小越敏感（默认 0.3）")
@@ -265,6 +279,15 @@ def main(argv=None) -> int:
         return install_skill()
     if not a.input:
         ap.error("请给出视频文件路径或链接，例如：yueying 视频.mp4")
+    if a.local_only:
+        # Managed-local entry: ignore cookies (arg + env), reject URLs, never call the downloader.
+        a.cookies_from_browser = None
+        for inp in a.input:
+            try:
+                managed.validate_managed_local(inp)
+            except Exception as e:
+                sys.stderr.write(f"yueying: {e}\n")
+                return 2
 
     inputs = []
     for inp in a.input:
