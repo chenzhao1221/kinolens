@@ -332,7 +332,7 @@ class Manager:
                     continue
                 require(t in ("FILE_READY", "END"), "HANDOFF_REJECTED")
                 key = msg.get("key", "")
-                if j.url == "https://test-streams.mux.dev/":
+                if j.url in ("https://test-streams.mux.dev/", "https://hlsjs.video-dev.org/demo/"):
                     require(key == "mux:player" and t == "END", "AMBIGUOUS_MEDIA")
                 else:
                     require(key == j.key if j.key else re.fullmatch(r"dy:[0-9]{1,24}", key), "AMBIGUOUS_MEDIA")

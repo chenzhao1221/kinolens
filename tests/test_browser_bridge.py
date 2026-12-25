@@ -334,3 +334,11 @@ def test_bili_stale_cid_eviction(mgr):
     jid2 = mgr.watch(url)["job_id"]
     assert jid2 != jid
     assert jid not in mgr.tasks
+
+
+def test_policy_allows_hlsjs_demo_exact_only():
+    from yueying.bridge import policy
+    assert policy.page("https://hlsjs.video-dev.org/demo/") == ("https://hlsjs.video-dev.org/demo/", None)
+    with pytest.raises(policy.Failure) as exc:
+        policy.page("https://hlsjs.video-dev.org/demo/?src=https://evil.example/a.m3u8")
+    assert exc.value.code == "DOMAIN_NOT_ALLOWED"
