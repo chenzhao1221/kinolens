@@ -161,3 +161,27 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), [Pillow](https://python-pillow.org/)
 - Burned-in timestamps on contact sheets follow [video-vision-mcp](https://github.com/OAMaestro/video-vision-mcp); duration-based frame intervals follow [video-analyzer-skill](https://github.com/bsisduck/video-analyzer-skill)
+
+## DeepSeek Harness (DSH) Plugin
+
+### Install, Update & Uninstall
+
+```bash
+# 1. Install the DSH plugin bundle (from GitHub source)
+dsh plugin --profile web add github:chenzhao1221/kinolens
+
+# Or after npm publication:
+# dsh plugin --profile web add kinolens-dsh
+
+# Update
+dsh plugin --profile web update kinolens-dsh
+
+# Uninstall
+dsh plugin --profile web remove kinolens-dsh
+```
+
+> Replace `--profile web` with `--profile desktop` or `--profile headless` as needed. The DSH plugin mounts the lightweight MCP launcher and Agent Skill only; it reuses your existing KinoLens Python installation, Whisper models, and user preferences without bundling heavy binaries or credentials. See [docs/09-dsh-integration.md](docs/09-dsh-integration.md) for the 5-stage setup separation (DSH plugin -> core Python app -> optional Windows browser extension -> initial model prep -> user preference authorization).
+
+- **Category**: `Tools & Capabilities` (`tools`)
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.

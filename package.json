@@ -1,0 +1,63 @@
+{
+  "name": "kinolens-dsh",
+  "version": "0.2.1",
+  "description": "KinoLens (影镜) plugin for DeepSeek Harness (DSH): analyze local videos, audio, and authorized video pages with timestamped transcripts, keyframes, and contact sheets via MCP and Agent Skill.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dsh/index.js",
+  "exports": {
+    ".": "./dsh/index.js",
+    "./launcher": "./dsh/launcher.mjs",
+    "./cordis.patch.yml": "./dsh/cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh/index.js",
+    "dsh/launcher.mjs",
+    "dsh/cordis.patch.yml",
+    "dsh/skill-dsh-addendum.md",
+    "dsh/manifest.json",
+    "src/kinolens/skill/SKILL.md",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "node --test dsh/test/dsh-plugin.test.mjs"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.1.5 || >=0.2.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./dsh/cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "kinolens",
+    "mcp",
+    "video",
+    "video-analysis",
+    "whisper",
+    "transcript",
+    "keyframes",
+    "bilibili",
+    "youtube",
+    "offline"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chenzhao1221/kinolens.git"
+  },
+  "homepage": "https://github.com/chenzhao1221/kinolens#readme",
+  "bugs": {
+    "url": "https://github.com/chenzhao1221/kinolens/issues"
+  },
+  "author": {
+    "name": "chenzhao1221",
+    "url": "https://github.com/chenzhao1221"
+  }
+}
