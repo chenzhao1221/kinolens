@@ -133,3 +133,24 @@ test("deferred Bilibili prefers same CDN host as captured track and exposes fall
   assert.equal(plan.files[0].url, v2)
   assert.deepEqual(plan.files[0].fallbacks, [v1])
 })
+
+test("deferred Douyin uses unique visible currentSrc even when other preloads were captured", () => {
+  const dp = {href:"https://www.douyin.com/video/7715725551889042751", src:"https://v26-web.douyinvod.com/target/video", width:0, height:0, duration:null, title:"T", deferred:true}
+  const plan = choose("short", dp, [
+    {url:"https://v11-weba.douyinvod.com/preload-a", type:"video/mp4"},
+    {url:"https://v11-weba.douyinvod.com/preload-b", type:"video/mp4"}
+  ])
+  assert.equal(plan.files[0].url, dp.src)
+  assert.equal(plan.meta.key, "dy:7715725551889042751")
+})
+
+test("deferred hls.js blob player with unknown duration still selects the master playlist", () => {
+  const href = "https://hlsjs.video-dev.org/demo/"
+  const master = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+  const variant = "https://test-streams.mux.dev/x36xhzz/url_0/193039199_mp4_h264_aac_hd_7.m3u8"
+  const mp = {href, src:"blob:https://hlsjs.video-dev.org/abc", width:0, height:0, duration:null, title:"hls.js demo", deferred:true}
+  const plan = choose("mux:player", mp, [{url:master, type:"audio/mpegurl"}, {url:variant, type:"audio/mpegurl"}])
+  assert.equal(plan.type, "segmented")
+  assert.equal(plan.url, master)
+  assert.equal(plan.meta.duration, null)
+})

@@ -73,7 +73,9 @@ async function playlist(url, site, signal, master) {
 
 export async function stream(plan, task, send) {
   const {kind, parts, duration} = await playlist(plan.url, plan.site, task.signal, true)
-  ensure(Math.abs(duration - plan.meta.duration) <= Math.max(2, duration * .05), "FAILED_INTEGRITY_CHECK")
+  if (plan.meta.duration != null) {
+    ensure(Math.abs(duration - plan.meta.duration) <= Math.max(2, duration * .05), "FAILED_INTEGRITY_CHECK")
+  }
   let seq = 0, bytes = 0
   const buf = new Uint8Array(task.chunk)
   for (const url of parts) {
