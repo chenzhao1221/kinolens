@@ -23,7 +23,7 @@
 
 阅影本身是本地视频研究工具：输入本地文件或受支持的视频链接，输出带时间戳的转写和关键帧，全程离线、无需 API Key。
 
-浏览器模式解决的是**只能在已登录浏览器里正常播放、直接下载拿不到**的页面视频。它在用户日常使用的 Microsoft Edge 中加载一个 MV3「胶水扩展」，由扩展在后台打开一个静音、不激活的标签页，借助已安装的猫抓（Cat Catch）外部接口和扩展自身的只读网络观测确认当前作品的媒体，再在浏览器内取回媒体并静默保存到本地下载目录。随后由本地 Python 侧接管文件，用 ffprobe / FFmpeg 校验，再调用阅影的 Vulkan whisper.cpp 转写并按时间戳抽帧。
+浏览器模式解决的是**只能在已登录浏览器里正常播放、直接下载拿不到**的页面视频。它在用户日常使用的 Microsoft Edge 中加载一个 MV3「胶水扩展」，由扩展在后台打开一个静音、不激活的标签页，通过内置的只读网络观测和播放器状态确认当前作品的媒体，再在浏览器内取回媒体并静默保存到本地下载目录。随后由本地 Python 侧接管文件，用 ffprobe / FFmpeg 校验，再调用阅影的 Vulkan whisper.cpp 转写并按时间戳抽帧。
 
 适用场景：
 
@@ -43,7 +43,6 @@
 | ffprobe | 单独准备，安装时用 `-FFprobe` 指定 | 桥接校验依赖 ffprobe，`config.json` 中记录其绝对路径 |
 | Vulkan 转写 | whisper-cli、Vulkan ICD、GGML 模型 | 沿用阅影 Vulkan 后端；默认模型 `large-v3-turbo`。可用 `YUEYING_VULKAN_HOME` / `YUEYING_VULKAN_BIN` / `YUEYING_VULKAN_MODELS` / `YUEYING_VULKAN_ICD` 指定位置 |
 | 浏览器 | Microsoft Edge，支持 MV3（扩展清单 `minimum_chrome_version` 为 116） | 需开启开发人员模式以加载解压扩展 |
-| 猫抓 | 已安装并启用，外部接口兼容 | `Bridge.ps1` 检查猫抓 `background.js` 是否含 `onMessageExternal`、`getData`、`cacheData`。真机验收使用的是 Edge 商店版 2.7.4 |
 
 ## 3. 安装
 
@@ -63,19 +62,19 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 ### 3.2 生成扩展副本（Prepare）
 
-先在 `edge://extensions` 核对猫抓已安装，并记下它的 ID。
+只需安装阅影一个扩展。
 
 ~~~powershell
-.\scripts\Bridge.ps1 Prepare -CatId '<Edge 中猫抓的实际 ID>' -Profile Default
+.\scripts\Bridge.ps1 Prepare
 ~~~
 
-`Prepare` 会检查指定 Edge 配置（`Default` 或 `Profile <数字>`）下的猫抓外部接口特征，然后把仓库 `extension/` 复制到 `%USERPROFILE%\.yueying-bridge\extension`，并把猫抓 ID 写入该副本的 `config.mjs`（`export const CAT_ID = '...'`）。仓库里的 `extension/config.mjs` 保持为空字符串。
+`Prepare` 将仓库 `extension/` 同步到 `%USERPROFILE%\.yueying-bridge\extension`，并清理旧版生成的 `config.mjs`。升级时在原路径刷新阅影扩展即可，扩展 ID 和主机配置未变时无需重新 Install。偏好和媒体缓存保持不变。详见 [内置嗅探说明](06-embedded-sniffer.md)。
 
 ### 3.3 在 Edge 中加载扩展
 
 1. 打开 `edge://extensions`，开启「开发人员模式」。
 2. 点击「加载解压缩的扩展」，选择 `%USERPROFILE%\.yueying-bridge\extension`。
-3. 记下新加载的「阅影 · 视频研究助手（实验）」的 ID。**猫抓 ID 和阅影扩展 ID 不能混用。**
+3. 记下新加载的「阅影 · 视频研究助手（实验）」的 ID。
 
 ### 3.4 注册 Native Host（Install）
 
@@ -101,8 +100,6 @@ $py = ".\.venv-lean\Scripts\python.exe"
 | 参数 | 适用动作 | 默认值 / 约束 |
 |---|---|---|
 | `-Action` | 全部 | `Prepare` / `Install` / `Check` / `Uninstall` |
-| `-CatId` | `Prepare`（`Check` 会从副本 `config.mjs` 读取） | 32 位 `a`–`p` 扩展 ID |
-| `-Profile` | `Prepare`、`Check` | `Default`；只接受 `Default` 或 `Profile <数字>` |
 | `-ExtensionId` | `Install` | 32 位 `a`–`p` 扩展 ID |
 | `-Downloads` | `Install` | 必须是已存在的本地目录 |
 | `-Workspace` | `Install` | `%USERPROFILE%\.yueying-bridge\cache` |
@@ -153,7 +150,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 1. HKCU 注册是否指向本项目清单；
 2. 宿主清单、`config.json` 是否存在；
 3. 下载目录、ffprobe 是否存在，清单中的宿主程序与扩展来源是否一致；
-4. 猫抓是否安装且外部接口兼容（通过时输出 `Cat Catch compatible API <版本>`）；
+4. 扩展副本是否包含内置嗅探模块（缺失时重新执行 Prepare 并刷新扩展）；
 5. FFmpeg 是否可运行；
 6. whisper-cli 与 GGML 模型是否就绪（模型取 `YUEYING_MODEL`，默认 `large-v3-turbo`）；
 7. 与 Edge 的握手（`python -m yueying.mcp_server --browser --check`，成功时输出 `Edge PING/PONG OK`）。
@@ -166,7 +163,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 | `download directory` | 下载目录不存在或已移动，核对后重新 `Install` |
 | `ffprobe` | `-FFprobe` 路径不对，重新 `Install` |
 | `host executable / origin` | 宿主程序缺失，或扩展 ID 与注册不一致；确认已 `pip install -e ".[bridge]"`，必要时用当前 ID 重新 `Install` |
-| `Cat Catch extension / profile` | 猫抓未安装、被禁用，或 `-Profile` 不是猫抓所在配置 |
+| `updated extension (run Prepare)` | 重新执行 Prepare 并刷新阅影扩展 |
 | `FFmpeg` | 安装 FFmpeg 或确认 `imageio-ffmpeg` 可用 |
 | `whisper-cli / GGML model` | 准备 Vulkan 版 whisper-cli 与模型 |
 | `Edge handshake` | Edge 未运行、扩展未启用、Native Host 未连通，或另一个浏览器模式实例占用了管道 |
@@ -213,7 +210,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 {"error": {"code": "DOMAIN_NOT_ALLOWED", "message": "只接受受支持站点的 HTTPS 视频页面。", "retryable": false}}
 ~~~
 
-`retryable` 为 `true` 的错误码：`NETWORK_TEMPORARY`、`BRIDGE_OFFLINE`、`INTERRUPTED_BROWSER_CLOSED`、`FAILED_SNIFF_TIMEOUT`、`CAT_CATCH_TIMEOUT`、`TIMEOUT`、`NOT_READY`。
+`retryable` 为 `true` 的错误码：`NETWORK_TEMPORARY`、`BRIDGE_OFFLINE`、`INTERRUPTED_BROWSER_CLOSED`、`FAILED_SNIFF_TIMEOUT`、`TIMEOUT`、`NOT_READY`。
 
 ### 7.1 watch_video
 
@@ -388,7 +385,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 .\scripts\Bridge.ps1 Uninstall
 ~~~
 
-`Uninstall` 只在注册表指向本项目清单时删除该注册，并删除宿主清单。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存 `%USERPROFILE%\.yueying-bridge\cache` 和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。猫抓和浏览器历史由各自组件管理。
+`Uninstall` 只在注册表指向本项目清单时删除该注册，并删除宿主清单。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存 `%USERPROFILE%\.yueying-bridge\cache` 和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。
 
 ## 11. 常见故障排查
 
@@ -398,8 +395,6 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `BRIDGE_BUSY` | 已有一个浏览器模式实例（例如 MCP 客户端已启动服务时又运行了 `Check`） | 停止其他实例后重试 |
 | `SETUP_REQUIRED` | `config.json` 缺失或不合法，或 ffprobe / FFmpeg 无法启动 | 核对配置，必要时重新 `Install` |
 | `DOMAIN_NOT_ALLOWED` | 地址不是白名单中的 HTTPS 页面，或传入了直链、m3u8、带额外参数的 HLS 演示页地址 | 改用受支持的页面地址 |
-| `CAT_CATCH_UNAVAILABLE` / `CAT_CATCH_TIMEOUT` | 猫抓未安装、被禁用，或副本 `config.mjs` 中的猫抓 ID 不对 | 启用猫抓；用正确的 `-CatId` 重新 `Prepare` 并刷新扩展 |
-| 抖音任务中猫抓返回为空 | Edge 商店版猫抓 2.7.4 硬编码屏蔽 `*.douyin.com`，这是预期现象 | 无需处理。扩展会用只读 `webRequest` 观测补足同一标签页的媒体记录，详见开发文档 |
 | `AMBIGUOUS_MEDIA` | 无法唯一确认播放器、作品 ID 或 B 站音视频轨 | 确认链接指向具体作品；查看 `bridge-diag.jsonl` 中该任务的诊断 |
 | `FAILED_SNIFF_TIMEOUT` | 约 25 秒内没有找到目标媒体，或页面没有播放器（如静态目录页） | 检查页面是否有视频、后台播放是否受限 |
 | `TAB_RELEASED` | 任务页被激活、导航离开、取消静音或被关闭；短链跳到了不允许的地址 | 不要操作后台任务页后重新提交 |

@@ -2,8 +2,6 @@
 param(
   [Parameter(Mandatory)][ValidateSet('Prepare','Install','Check','Uninstall')][string]$Action,
   [ValidatePattern('^[a-p]{32}$')][string]$ExtensionId,
-  [ValidatePattern('^[a-p]{32}$')][string]$CatId,
-  [string]$Profile = 'Default',
   [string]$Downloads,
   [string]$Workspace,
   [string]$HostExe,
@@ -24,24 +22,12 @@ function Write-BridgeJson($File,$Value) {
 function Get-BridgeRegistration {
   if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('') }
 }
-function Test-CatExtension($Id) {
-  if (!$Id -or $Profile -notmatch '^(Default|Profile [0-9]+)$') { return $false }
-  $dir = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\$Profile\Extensions\$Id"
-  foreach ($file in @(Get-ChildItem "$dir\*\js\background.js" -ErrorAction SilentlyContinue)) {
-    $js = [IO.File]::ReadAllText($file.FullName)
-    $version = (Get-Content -Raw -LiteralPath "$($file.Directory.Parent.FullName)\manifest.json" | ConvertFrom-Json).version
-    if ($js.Contains('onMessageExternal') -and $js.Contains('getData') -and $js.Contains('cacheData') -and $version) {
-      Write-Host "Cat Catch compatible API $version"
-      return $true
-    }
-  }
-  return $false
-}
 if ($Action -eq 'Prepare') {
-  if (!(Test-CatExtension $CatId)) { throw 'Check Cat Catch ID and profile. Expected Cat Catch 2.7.4 compatible external API.' }
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
   Copy-Item "$PSScriptRoot\..\extension\*" -Destination $stage -Recurse -Force
-  [IO.File]::WriteAllText("$stage\config.mjs","export const CAT_ID = '$CatId'",$utf)
+  # Remove only the obsolete generated module from earlier installations.
+  $legacy = Join-Path $stage 'config.mjs'
+  if (Test-Path -LiteralPath $legacy -PathType Leaf) { Remove-Item -LiteralPath $legacy }
   Write-Host "Load unpacked in edge://extensions and copy its actual ID: $stage"
   return
 }
@@ -96,10 +82,7 @@ else {
       $m.allowed_origins[0] -ne "chrome-extension://$($c.extension)/") { $missing += 'host executable / origin' }
   }
 }
-if (Test-Path -LiteralPath "$stage\config.mjs") {
-  if ((Get-Content -Raw -LiteralPath "$stage\config.mjs") -match "CAT_ID = '([a-p]{32})'") { $CatId = $Matches[1] }
-}
-if (!(Test-CatExtension $CatId)) { $missing += 'Cat Catch extension / profile' }
+if (!(Test-Path -LiteralPath "$stage\sniffer.mjs" -PathType Leaf)) { $missing += 'updated extension (run Prepare)' }
 & $Python -c "from yueying import ffm; import subprocess; subprocess.run([ffm.ffmpeg_exe(),'-version'],stdout=subprocess.DEVNULL,check=True)"
 if ($LASTEXITCODE) { $missing += 'FFmpeg' }
 & $Python -c "from yueying.vulkan.backend import is_ready; import os,sys; sys.exit(not is_ready(os.getenv('YUEYING_MODEL','large-v3-turbo')))"

@@ -29,7 +29,7 @@ $py = (Resolve-Path .\.venv-lean\Scripts\python.exe).Path
 | 本地受限 | `["-m","yueying.mcp_server","--local-only"]` | 6 个普通工具，仅本地文件，可再通过 YUEYING_MANAGED_DIR 限定目录 |
 | 普通 | `["-m","yueying.mcp_server"]` | 6 个普通工具，另可按已安装依赖处理支持的 URL |
 
-**Windows 浏览器模式**按 [部署手册](docs/browser-bridge.md) 核对 Edge、猫抓外部接口、ffprobe、FFmpeg 和本地 Vulkan 模型。仅在需要首次安装或更新扩展时执行 Prepare 与手动加载。使用实际 ID 与下载目录执行 Install。已有安装且只更新 Python 或 Skill 时跳过 Prepare 和 Install。停止占用管道的浏览器 MCP 后运行 `.\scripts\Bridge.ps1 Check -Python $py`，需看到握手成功及 `All checks passed.`。保留手册的设备、模型、PATH 配置。不把登录票据或媒体地址传给模型。
+**Windows 浏览器模式**按 [部署手册](docs/browser-bridge.md) 核对 Edge、阅影扩展（内置嗅探）、ffprobe、FFmpeg 和本地 Vulkan 模型。首次安装时执行 Prepare，手动加载后使用实际 ID 与下载目录执行 Install。更新扩展时执行 Prepare 并刷新原扩展。已有安装且只更新 Python 或 Skill 时跳过 Prepare 和 Install。停止占用管道的浏览器 MCP 后运行 `.\scripts\Bridge.ps1 Check -Python $py`，需看到握手成功及 `All checks passed.`。保留手册的设备、模型、PATH 配置。不把登录票据或媒体地址传给模型。
 
 **普通或本地受限模式**可运行 `& $py -m yueying mcp --check` 检查入口，检查实际工具列表和 `list_videos`。需要准备语音模型时用 `& $py -m yueying mcp --setup`，核对模型与冒烟结果，区分失败和跳过。入口检查不代表转写已验证。若要端到端验证，用已获准的本地样片。不要为检测视频能力把整片发到云端。
 

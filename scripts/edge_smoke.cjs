@@ -1,5 +1,5 @@
 /* Offline integration harness. Run in a fresh Windows profile with Playwright installed.
-   Uses a disposable Edge profile. Only page/CDN responses and Cat Catch are simulated. */
+   Uses a disposable Edge profile. Only page/CDN responses are simulated. */
 const {chromium} = require("playwright")
 const path = require("node:path")
 const os = require("node:os")
@@ -30,11 +30,15 @@ async function run() {
   }))
   fs.cpSync(path.join(base,"extension"), ext, {recursive:true})
   fs.copyFileSync(path.join(base,"test-media","test_zh_small.mp4"),path.join(ext,"sample.mp4"))
-  fs.writeFileSync(path.join(ext,"config.mjs"),'export const CAT_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"')
   const url = "https://fixture.douyinvod.com/video.mp4"
-  fs.appendFileSync(path.join(ext,"worker.mjs"),
-    '\nchrome.runtime.sendMessage = new Proxy(chrome.runtime.sendMessage,{apply(f,o,a){' +
-    'if(a[0]===CAT_ID && a[1].action==="getData" && a[1].tabId>0)return Promise.resolve([{url:"'+url+'",type:"video/mp4"}]);return Reflect.apply(f,o,a)}})\n')
+  // Require a real observation even when Edge defers the background player.
+  fs.appendFileSync(path.join(ext,"worker.mjs"), [
+    "",
+    "chrome.webRequest.onCompleted.addListener(d => {",
+    "  if (active?.observed.has(d.url)) globalThis.sawFixture = true",
+    '}, {urls:["'+url+'"]})',
+    ""
+  ].join("\n"))
   fs.appendFileSync(path.join(ext,"offscreen.mjs"),
     '\nglobalThis.fetch = new Proxy(fetch,{apply(f,o,a){if(a[0]==="'+url+'")a[0]=chrome.runtime.getURL("sample.mp4");return Reflect.apply(f,o,a)}})\n')
   const context = await chromium.launchPersistentContext(profile,{channel:"msedge",headless:true,
@@ -48,7 +52,7 @@ async function run() {
     await context.route("**/*", route => {
       const u = route.request().url()
       if (u === "https://www.douyin.com/video/123")
-        return route.fulfill({contentType:"text/html",body:'<title>Offline</title><video muted preload="auto" src="'+url+'"></video>'})
+        return route.fulfill({contentType:"text/html",body:'<title>Offline</title><video muted preload="auto"></video><script>fetch("'+url+'",{mode:"no-cors"}).then(r=>r.blob()).then(()=>document.querySelector("video").src="'+url+'")</script>'})
       if (u === url) return route.fulfill({contentType:"video/mp4",path:path.join(ext,"sample.mp4")})
       return route.abort()
     })
@@ -62,6 +66,7 @@ async function run() {
     child = spawn(python, [path.join(__dirname,"edge_smoke.py")], {stdio:"inherit",windowsHide:true})
     const code = await new Promise(resolve=>child.once("exit",resolve))
     const report = await w.evaluate(async()=>({
+      observed:globalThis.sawFixture,
       tabs:(await chrome.tabs.query({})).map(t=>[t.active,t.mutedInfo.muted,new URL(t.url).hostname]),
       rules:(await chrome.declarativeNetRequest.getSessionRules()).length,
       downloads:(await chrome.downloads.search({})).map(d=>[d.state,d.bytesReceived,d.byExtensionId===chrome.runtime.id,
@@ -69,6 +74,7 @@ async function run() {
     }))
     console.log(report)
     assert.equal(code,0)
+    assert.equal(report.observed,true)
     assert(!report.task && report.rules===0 && report.tabs.length===1)
   } finally {
     if (child && child.exitCode===null) child.kill()
