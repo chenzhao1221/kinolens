@@ -26,11 +26,12 @@ def _write_diag(job_id, key, diag):
     except Exception:
         pass
 
+
 FINAL = {"READY", "FAILED", "CANCELED"}
 LOST = "INTERRUPTED_BROWSER_CLOSED"
 INDEX = "INDEX_FAILED"
 SOURCES = {"source.mp4", "raw.mp4", "raw.webm"}
-SCRATCH = {"ready.tmp", "index/manifest.json.tmp",
+SCRATCH = {"ready.tmp", "index/manifest.json.tmp", "audio.m4s",
            "index/audio.wav", "index/audio.wav.json", "index/audio.wav.txt", "index/audio.wav.srt"}
 FRAME = re.compile(r"frame-[0-9]{3,4}-[0-9a-f]{16}\.jpg")
 
@@ -53,12 +54,16 @@ class Task:
     info: dict = field(default_factory=dict)
     source: Path | None = None
     media_expires_at: float | None = None
+    media_state: str = "pending"
+    media_mode: str = "full"
+    quality: str = "standard"
+    reuse_transcript_from: str | None = None
     frames: dict = field(default_factory=dict)
     frame_lock: threading.Lock = field(default_factory=threading.Lock)
     page_id: str = ""
 
     def media_available(self):
-        return (self.state == "READY" and self.media_expires_at is not None
+        return (self.state == "READY" and self.source is not None and self.media_expires_at is not None
                 and time.time() < self.media_expires_at and self.source.is_file())
 
     def check(self):
@@ -74,16 +79,119 @@ class Task:
 def manifest(root, source):
     path = root / "index" / "manifest.json"
     media.safe(path, True)
-    require(source.parent == root and source.name in SOURCES, INDEX)
-    if os.path.lexists(source):
-        media.safe(source, True)
+    if source is not None:
+        require(source.parent == root and source.name in SOURCES, INDEX)
+        if os.path.lexists(source):
+            media.safe(source, True)
     m = report.load_manifest(str(path.parent))
-    require(Path(m["source"]) == source and number(m["duration"]) and m["duration"] > 0
+    if source is not None:
+        require(Path(m["source"]) == source, INDEX)
+    else:
+        require(m.get("source") in (None, ""), INDEX)
+    require(number(m["duration"]) and m["duration"] > 0
             and isinstance(m["segments"], list) and isinstance(m["text_source"]["kind"], str), INDEX)
     for seg in m["segments"]:
         require(number(seg["start"]) and number(seg["end"]) and seg["end"] >= seg["start"]
                 and isinstance(seg["text"], str), INDEX)
     return m
+
+
+def _validate_subtitle(sub, key, cid, expected_duration):
+    """Validate platform subtitle payload and ownership; return normalized (segments, text_source) or None."""
+    if not isinstance(sub, dict):
+        return None
+    raw_segs = sub.get("segments")
+    if not isinstance(raw_segs, list) or not raw_segs:
+        return None
+    source_kind = sub.get("source_kind")
+    if source_kind not in ("platform_manual", "platform_auto"):
+        return None
+    if key and key.startswith("bili:"):
+        parts = key.split(":")
+        if len(parts) != 3:
+            return None
+        bv, part_num = parts[1], int(parts[2])
+        if str(sub.get("bvid") or "") != bv:
+            return None
+        if cid and str(sub.get("cid") or "") != str(cid):
+            return None
+        sub_part = sub.get("part")
+        if sub_part is not None and int(sub_part) != part_num:
+            return None
+    max_end = (expected_duration + max(5.0, expected_duration * 0.1)) if (
+        number(expected_duration) and expected_duration > 0) else None
+    segs = []
+    prev_start = -1.0
+    for s in raw_segs:
+        if not isinstance(s, dict):
+            return None
+        start, end, text = s.get("start"), s.get("end"), s.get("text")
+        if not (number(start) and number(end) and end >= start and isinstance(text, str)):
+            return None
+        if max_end is not None and (start > max_end or end > max_end):
+            return None
+        if prev_start >= 0 and start + 2.0 < prev_start:
+            return None
+        clean_text = " ".join(text.split())
+        if not clean_text:
+            continue
+        clamped_start = max(float(start), prev_start) if prev_start >= 0 else float(start)
+        clamped_end = max(float(end), clamped_start)
+        segs.append({"start": round(clamped_start, 3), "end": round(clamped_end, 3), "text": clean_text})
+        prev_start = clamped_start
+    if not segs:
+        return None
+    text_source = {
+        "kind": "subtitle",
+        "source_kind": source_kind,
+        "provider": str(sub.get("provider") or "bilibili"),
+        "language": str(sub.get("language") or "unknown"),
+        "language_doc": str(sub.get("language_doc") or ""),
+        "count": len(segs),
+    }
+    return segs, text_source
+
+
+def _write_manifest_atomic(root, source, info, segments, text_source, title=""):
+    idx_dir = root / "index"
+    idx_dir.mkdir(exist_ok=True)
+    media.safe(idx_dir)
+    data = {
+        "schema": report.MANIFEST_SCHEMA,
+        "source": str(source) if source is not None else "",
+        "title": title,
+        "duration": float(info["duration"]),
+        "width": int(info.get("width", 0)),
+        "height": int(info.get("height", 0)),
+        "has_audio": bool(info.get("has_audio", True)),
+        "text_source": text_source,
+        "segments": segments,
+        "frames": [],
+        "grids": [],
+    }
+    tmp = idx_dir / "manifest.json.tmp"
+    dest = idx_dir / "manifest.json"
+    payload = json.dumps(data, ensure_ascii=False).encode("utf8")
+    try:
+        with tmp.open("wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(dest)
+    finally:
+        if os.path.lexists(tmp):
+            tmp.unlink(missing_ok=True)
+
+
+def _text_source_kind(m):
+    ts = m.get("text_source") or {}
+    sk = ts.get("source_kind")
+    if sk in ("platform_manual", "platform_auto", "local_asr"):
+        return sk
+    kind = ts.get("kind") or "none"
+    if kind == "asr":
+        return "local_asr"
+    return kind
 
 
 def owned(root):
@@ -140,16 +248,28 @@ class Manager:
                     continue
                 media.safe(ready, True)
                 d = json.loads(ready.read_text(encoding="utf8"))
-                require(d["name"] in SOURCES)
+                name = d.get("name")
+                if name is None:
+                    source = None
+                else:
+                    require(name in SOURCES)
+                    source = root / name
                 j = Task(root.name, "", d["key"], state="READY", title=d["title"], cid=d["cid"],
-                         used=ready.stat().st_mtime, source=root / d["name"], info=d["info"], progress=1)
+                         used=ready.stat().st_mtime, source=source, info=d["info"], progress=1)
                 manifest(root, j.source)
-                # Legacy ready.json mtime tracks reads. Only the index dates completion.
-                expiry = d.get("media_expires_at")
-                if expiry is None:
-                    expiry = (root / "index/manifest.json").stat().st_mtime + self.cfg.media_ttl
-                require(number(expiry))
-                j.media_expires_at = expiry if j.source.exists() else None
+                if source is None:
+                    j.media_expires_at = None
+                    j.media_state = d.get("media_state", "not_fetched")
+                else:
+                    # Legacy ready.json mtime tracks reads. Only the index dates completion.
+                    expiry = d.get("media_expires_at")
+                    if expiry is None:
+                        expiry = (root / "index/manifest.json").stat().st_mtime + self.cfg.media_ttl
+                    require(number(expiry))
+                    j.media_expires_at = expiry if j.source.exists() else None
+                    j.media_state = d.get("media_state") or (
+                        "available" if (j.media_expires_at is not None and time.time() < j.media_expires_at) else "expired"
+                    )
                 j.page_id = d.get("page_id", "")
                 j.frames = d.get("frames", {})
                 require(isinstance(j.frames, dict))
@@ -171,7 +291,7 @@ class Manager:
             now = time.time()
             # Free expired inputs before evicting any analysis for capacity.
             for j in self.tasks.values():
-                if j.state != "READY" or j.readers or j.media_expires_at is None:
+                if j.state != "READY" or j.readers or j.source is None or j.media_expires_at is None:
                     continue
                 if now < j.media_expires_at and os.path.lexists(j.source):
                     continue
@@ -183,6 +303,7 @@ class Manager:
                 except PermissionError:
                     continue  # Windows sharing violation. Retry on the next sweep.
                 j.media_expires_at = None
+                j.media_state = "expired"
                 j.size = self._size(j)
             total = sum(j.size for j in self.tasks.values())
             for j in sorted(self.tasks.values(), key=lambda x: x.used):
@@ -208,13 +329,20 @@ class Manager:
             return latest is None or str(latest) == str(cached_cid)
         return True
 
-    def watch(self, url, refresh_media=False):
+    def watch(self, url, refresh_media=False, media_mode=None, quality=None):
         canonical, key = page(url)
+        if media_mode is not None:
+            require(media_mode in policy.MEDIA_MODES, "INVALID_ARGUMENT")
+        if quality is not None:
+            require(isinstance(quality, str) and quality.lower() in policy.QUALITIES, "INVALID_ARGUMENT")
+        req_mode = media_mode or "full"
+        req_quality = (quality or "standard").lower()
         # Short links and demo pages only get a media key after acquisition.
         page_id = "" if key else hashlib.sha256(canonical.encode()).hexdigest()
         with self.lock:
             self.sweep()
             matches = []
+            reusable_transcript = None
             for j in list(self.tasks.values()):
                 if key:
                     matches_page = j.key == key
@@ -232,6 +360,8 @@ class Manager:
                         del self.tasks[j.id]
                     continue
                 if refresh_media and j.state == "READY" and not j.media_available():
+                    if reusable_transcript is None or j.used > reusable_transcript.used:
+                        reusable_transcript = j
                     continue
                 matches.append(j)
             if matches:
@@ -240,7 +370,19 @@ class Manager:
                 self._touch(j)
                 return j.brief()
             require(self.link.online.is_set(), "BRIDGE_OFFLINE")
-            j = Task(str(uuid.uuid4()), canonical, key, page_id=page_id)
+            # For Bilibili refresh/on-demand video fetch with an existing transcript, only fetch video track!
+            effective_mode = req_mode
+            reuse_id = None
+            if refresh_media and reusable_transcript is not None:
+                reuse_id = reusable_transcript.id
+                if key and key.startswith("bili:") and media_mode is None:
+                    effective_mode = "video_only"
+            j = Task(
+                str(uuid.uuid4()), canonical, key, page_id=page_id,
+                media_mode=effective_mode, quality=req_quality,
+                reuse_transcript_from=reuse_id,
+                media_state="refreshing" if reuse_id else "pending",
+            )
             self.tasks[j.id] = j
             result = j.brief()
             self.queue.put(j)
@@ -258,8 +400,12 @@ class Manager:
         root = self.base / j.id
         owned(root)
         ready, tmp = root / "ready.json", root / "ready.tmp"
-        data = dict(key=j.key, title=j.title, cid=j.cid, info=j.info, name=j.source.name,
-                    media_expires_at=expiry, frames=frames, page_id=j.page_id)
+        data = dict(
+            key=j.key, title=j.title, cid=j.cid, info=j.info,
+            name=j.source.name if j.source is not None else None,
+            media_expires_at=expiry, media_state=j.media_state,
+            frames=frames, page_id=j.page_id,
+        )
         payload = json.dumps(data, ensure_ascii=False).encode("utf8")
         if image is None:
             size = self._size(j) + len(payload)
@@ -306,13 +452,37 @@ class Manager:
         with self.lock:
             j = self.lookup(jid)
             available = j.media_available()
-            out = dict(**j.brief(), progress=j.progress, error=j.error, media_available=available,
-                       media_expires_at=j.media_expires_at if available else None)
+            if j.state == "READY":
+                media_state = "available" if available else (
+                    "not_fetched" if j.media_state == "not_fetched" else "expired"
+                )
+            else:
+                media_state = "refreshing" if j.reuse_transcript_from else "pending"
+            out = dict(
+                **j.brief(),
+                stage=j.state,
+                progress=j.progress,
+                error=j.error,
+                media_available=available,
+                video_available=available,
+                media_state=media_state,
+                media_expires_at=j.media_expires_at if available else None,
+                has_cached_frames=bool(j.frames),
+                transcript_available=False,
+                requires_media_reauthorization=(media_state == "expired"),
+            )
             if j.state == "READY":
                 m = manifest(self.base / jid, j.source)
-                out.update(j.info, title=j.title, text_source=m["text_source"]["kind"],
-                           excerpt="".join(s["text"] for s in m["segments"][:10])[:180],
-                           capabilities={"transcript": bool(m["segments"]), "frames": True})
+                has_transcript = bool(m["segments"])
+                out.update(
+                    j.info,
+                    title=j.title,
+                    text_source=m["text_source"]["kind"],
+                    text_source_kind=_text_source_kind(m),
+                    transcript_available=has_transcript,
+                    excerpt="".join(s["text"] for s in m["segments"][:10])[:180],
+                    capabilities={"transcript": has_transcript, "frames": available or bool(j.frames)},
+                )
             return out
 
     def cancel(self, jid):
@@ -332,6 +502,32 @@ class Manager:
         self.queue.put(None)
         self.worker.join(12)
         self.link.close()
+
+    def _try_reuse_transcript(self, j, root):
+        """Reuse an already-verified transcript from a prior job for the same work/CID, skipping ASR."""
+        if not j.reuse_transcript_from:
+            return False
+        with self.lock:
+            prev = self.tasks.get(j.reuse_transcript_from)
+            if not prev or prev.state != "READY":
+                return False
+            if j.key and prev.key != j.key:
+                return False
+            if j.key and j.key.startswith("bili:") and prev.cid and j.cid and str(prev.cid) != str(j.cid):
+                return False
+            prev_root = self.base / prev.id
+            prev_source = prev.source
+        try:
+            prev_m = manifest(prev_root, prev_source)
+        except Exception:
+            return False
+        if not prev_m.get("segments"):
+            return False
+        _write_manifest_atomic(
+            root, j.source, j.info,
+            prev_m["segments"], prev_m["text_source"], title=j.title,
+        )
+        return True
 
     def _worker(self):
         while True:
@@ -356,7 +552,7 @@ class Manager:
                     root.mkdir()
                     (root / ".kinolens").write_text(j.id)
                     try:
-                        paths, duration, remux = self.acquire(j, root)
+                        acquired = self.acquire(j, root)
                         break
                     except Failure as e:
                         if attempt == 2 or e.code != "NETWORK_TEMPORARY":
@@ -364,18 +560,66 @@ class Manager:
                         clean(root)
                         j.state, j.progress = "OPENING_TAB", 0
                 j.check()
-                j.state = "VERIFYING"
-                j.source, j.info = media.verify(paths, self.cfg, duration, j.check, remux)
-                j.check()
-                j.state = "INDEXING"
-                self.index(j, root)
+                kind = acquired["kind"]
+                sub_payload = acquired.get("subtitle")
+                if kind == "subtitle":
+                    # Subtitle-direct path: no media download, no FFmpeg verify, no ASR!
+                    j.state = "INDEXING"
+                    dur = acquired.get("duration")
+                    if not (number(dur) and dur > 0):
+                        dur = max((s["end"] for s in sub_payload["segments"]), default=1.0)
+                    validated = _validate_subtitle(sub_payload, j.key, j.cid, dur)
+                    require(validated is not None, INDEX)
+                    segs, text_source = validated
+                    j.source = None
+                    j.info = dict(duration=float(dur), width=0, height=0, has_audio=True, has_video=False)
+                    _write_manifest_atomic(root, None, j.info, segs, text_source, title=j.title)
+                    j.media_state = "not_fetched"
+                elif kind == "audio_only":
+                    j.state = "VERIFYING"
+                    audio_path, j.info = media.verify_audio(acquired["paths"][0], acquired.get("duration"), j.check)
+                    j.source = audio_path
+                    j.check()
+                    j.state = "INDEXING"
+                    self.index(j, root, source_override=audio_path)
+                    # Rewrite manifest with source="" and remove temp audio.m4s
+                    m = report.load_manifest(str(root / "index"))
+                    ts = dict(m.get("text_source") or {})
+                    if ts.get("kind") == "asr":
+                        ts["source_kind"] = "local_asr"
+                    _write_manifest_atomic(root, None, j.info, m["segments"], ts, title=j.title)
+                    j.source = None
+                    j.media_state = "not_fetched"
+                else:
+                    j.state = "VERIFYING"
+                    if kind == "video_only":
+                        j.source, j.info = media.verify_video_only(
+                            acquired["paths"][0], self.cfg, acquired.get("duration"), j.check
+                        )
+                    else:
+                        j.source, j.info = media.verify(
+                            acquired["paths"], self.cfg, acquired.get("duration"), j.check, acquired["remux"]
+                        )
+                    j.check()
+                    j.state = "INDEXING"
+                    reused = self._try_reuse_transcript(j, root)
+                    if not reused:
+                        validated = _validate_subtitle(sub_payload, j.key, j.cid, j.info["duration"]) if sub_payload else None
+                        if validated is not None:
+                            segs, text_source = validated
+                            _write_manifest_atomic(root, j.source, j.info, segs, text_source, title=j.title)
+                        else:
+                            self.index(j, root)
+                    j.media_state = "available"
                 owned(root)
                 remove_files(root, SCRATCH)
                 with self.lock:
                     j.check()
-                    media.safe(j.source, True)
+                    if j.source is not None:
+                        media.safe(j.source, True)
                     j.used = time.time()
-                    self._persist(j, j.used + self.cfg.media_ttl, {})
+                    expiry = (j.used + self.cfg.media_ttl) if j.source is not None else None
+                    self._persist(j, expiry, {})
                     j.state, j.progress = "READY", 1
                     j.url = ""
             except Exception as exc:
@@ -397,7 +641,12 @@ class Manager:
         deadline = time.monotonic() + 1800
         try:
             limit = min(cfg.limit, cfg.capacity)
-            link.send(j.message("START", url=j.url, limit=limit, chunk=cfg.chunk))
+            start_kw = dict(url=j.url, limit=limit, chunk=cfg.chunk)
+            if j.media_mode != "full":
+                start_kw["media_mode"] = j.media_mode
+            if j.quality != "standard":
+                start_kw["quality"] = j.quality
+            link.send(j.message("START", **start_kw))
             while True:
                 j.check()
                 require(time.monotonic() < deadline, "TIMEOUT")
@@ -428,7 +677,7 @@ class Manager:
                     chunks.append(msg)
                     link.send(j.message("ACK", seq=msg["seq"]))
                     continue
-                require(t in ("FILE_READY", "END"), "HANDOFF_REJECTED")
+                require(t in ("FILE_READY", "END", "SUBTITLE_READY"), "HANDOFF_REJECTED")
                 key = msg.get("key", "")
                 if j.url in ("https://test-streams.mux.dev/", "https://hlsjs.video-dev.org/demo/"):
                     require(key == "mux:player" and t == "END", "AMBIGUOUS_MEDIA")
@@ -437,19 +686,33 @@ class Manager:
                 j.key = key
                 title = msg.get("title", "")
                 j.title = key if re.search(r"(?i)https?:|[/\\]|authorization|cookie|[\x00-\x1f]", title) else title[:180]
+                if t == "SUBTITLE_READY":
+                    require(not chunks and key.startswith("bili:"), "AMBIGUOUS_MEDIA")
+                    j.cid = str(msg.get("cid", ""))
+                    require(re.fullmatch("[0-9]{1,20}", j.cid), "AMBIGUOUS_MEDIA")
+                    sub = msg.get("subtitle")
+                    require(_validate_subtitle(sub, j.key, j.cid, msg.get("duration")) is not None, "AMBIGUOUS_MEDIA")
+                    j.check()
+                    link.send(j.message("ACCEPTED"))
+                    complete = True
+                    return dict(kind="subtitle", paths=[], duration=msg.get("duration"), remux=False, subtitle=sub)
                 if t == "END":
                     require(chunks and not key.startswith("bili:"), "AMBIGUOUS_MEDIA")
                     paths = [chunks.finish(msg)]
+                    kind = "full"
                 else:
                     require(not chunks, "HANDOFF_REJECTED")
                     items = msg["files"]
                     names = [i["name"] for i in items]
                     if key.startswith("bili:"):
-                        j.cid = msg.get("cid", "")
-                        require(re.fullmatch("[0-9]{1,20}", j.cid) and names == ["video.m4s", "audio.m4s"]
-                                and all(i.get("cid") == j.cid for i in items), "AMBIGUOUS_MEDIA")
+                        j.cid = str(msg.get("cid", ""))
+                        require(re.fullmatch("[0-9]{1,20}", j.cid)
+                                and names in (["video.m4s", "audio.m4s"], ["audio.m4s"], ["video.m4s"])
+                                and all(str(i.get("cid")) == j.cid for i in items), "AMBIGUOUS_MEDIA")
+                        kind = "audio_only" if names == ["audio.m4s"] else ("video_only" if names == ["video.m4s"] else "full")
                     else:
                         require(names in (["raw.mp4"], ["raw.webm"]), "HANDOFF_REJECTED")
+                        kind = "full"
                     require(len(set(i["id"] for i in items)) == len(items), "HANDOFF_REJECTED")
                     size = sum(i["bytes"] for i in items)
                     require(0 < size <= limit, "QUOTA_EXCEEDED")
@@ -461,7 +724,7 @@ class Manager:
                 j.check()
                 link.send(j.message("ACCEPTED"))
                 complete = True
-                return paths, msg.get("duration"), t == "END"
+                return dict(kind=kind, paths=paths, duration=msg.get("duration"), remux=(t == "END"), subtitle=msg.get("subtitle"))
         finally:
             if chunks:
                 chunks.close()
@@ -474,12 +737,13 @@ class Manager:
                             break
             link.active = None
 
-    def index(self, j, root):
+    def index(self, j, root, source_override=None):
         from kinolens.mcp_server import Job, build_command
         entry = root / "index"
         model = os.getenv("KINOLENS_MODEL") or "auto"
         device = os.getenv("KINOLENS_DEVICE") or "auto"
-        src = str(j.source)
+        src_path = source_override or j.source
+        src = str(src_path)
         cmd = build_command(src, entry, model=model)
         if "--local-only" not in cmd:
             cmd.append("--local-only")
@@ -491,9 +755,13 @@ class Manager:
                 j.progress = child.pct
             j.check()
             require(child.state == "done", INDEX)
-            m = manifest(root, j.source)
-            require(m["has_audio"] == j.info["has_audio"] and (not m["has_audio"] or
-                    m["text_source"]["kind"] in ("subtitle", "asr")), INDEX)
+            if source_override is None:
+                m = manifest(root, j.source)
+                require(m["has_audio"] == j.info["has_audio"] and (not m["has_audio"] or
+                        m["text_source"]["kind"] in ("subtitle", "asr")), INDEX)
+            else:
+                m = report.load_manifest(str(entry))
+                require(number(m["duration"]) and m["duration"] > 0 and isinstance(m["segments"], list), INDEX)
         finally:
             if child.alive:
                 child.kill("canceled")

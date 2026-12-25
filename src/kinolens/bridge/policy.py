@@ -10,6 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 GIB = 1024 ** 3
 MODES = ("auto", "local", "native")
 CLOUD = ("ask_first", "always", "ask_each", "never")
+MEDIA_MODES = ("full", "text_only", "audio_only", "video_only")
+QUALITIES = ("auto", "standard", "ocr", "screen", "tutorial", "high", "detail", "low", "360p", "480p", "720p", "1080p", "4k")
 CONFIG = Path.home() / ".kinolens-bridge" / "config.json"
 
 
@@ -45,6 +47,7 @@ MESSAGES = {
     "NETWORK_TEMPORARY": "网络传输中断。",
     "DOWNLOAD_FAILED": "下载失败，请检查静默保存设置、跳转和站点权限。",
     "MEDIA_EXPIRED": "原片已过期，仍可读取文字和已缓存画面。如需新画面，请确认有权处理后调用 watch_video(refresh_media=true)。",
+    "VIDEO_NOT_FETCHED": "当前任务仅获取了文字或音轨，尚未获取原始视频。如需查看画面，请调用 watch_video(url, refresh_media=true) 按需获取视频（不重复转写）。",
     "JOB_EXPIRED": "任务不存在或已过期，请重新提交。",
     "EXPORT_DISABLED": "原片导出已关闭，须由用户明确开启并重启浏览器模式。",
     "EXPORT_FAILED": "请指定工作区外已有的本地文件夹，检查权限及同名文件。",
@@ -163,3 +166,4 @@ def page(url):
         require(len(p) == 1 and re.fullmatch("[1-9][0-9]{0,4}", p[0]), err)
         return f"https://www.bilibili.com{path}/?p={p[0]}", f"bili:{path[7:]}:{p[0]}"
     raise Failure(err)
+

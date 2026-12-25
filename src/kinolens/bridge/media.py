@@ -220,3 +220,18 @@ def verify(inputs, cfg, expected, check, remux=False):
         for p in inputs:
             p.unlink()
     return path, info
+
+
+
+def verify_audio(path, expected, check):
+    """Validate an audio-only split track (e.g. Bilibili audio.m4s) without requiring a video stream."""
+    _, duration = probe(path, check, "audio")
+    if expected is not None:
+        require(number(expected) and expected > 0 and abs(duration - expected) <= max(2, expected * .05))
+    return path, dict(duration=duration, width=0, height=0, has_audio=True, has_video=False)
+
+
+def verify_video_only(path, cfg, expected, check):
+    """Validate and remux a video-only split track (e.g. deferred Bilibili video.m4s) to source.mp4."""
+    probe(path, check, "video")
+    return verify([path], cfg, expected, check, remux=True)
