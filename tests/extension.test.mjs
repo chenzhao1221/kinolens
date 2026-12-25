@@ -451,3 +451,213 @@ test("Bilibili subtitle adapter validates allowlist, ownership, normalization, a
   })
   assert.equal(emptySub, null)
 })
+
+import { notifySniff, waitSniffTick, sanitizeDiag } from "../extension/sniffer.mjs"
+import { get as hlsGet } from "../extension/hls.mjs"
+
+test("H1 + M1 + M2 + H4: per-URL CID validation, part verification, empty filtered video tracks, and safe codecs", () => {
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=1"
+  const v360WrongCid = { id: 16, width: 640, height: 360, bandwidth: 400000, codecs: "avc1.64001e", urls: ["https://upos-sz-estgcos.bilivideo.com/99-16.m4s"] }
+  const v720MixedBackup = {
+    id: 64, width: 1280, height: 720, bandwidth: 1500000, codecs: "avc1.640028",
+    urls: ["https://upos-sz-estgcos.bilivideo.com/77-64.m4s", "https://upos-sz-mirrorcos.bilivideo.com/99-64.m4s"]
+  }
+  const v1080 = { id: 80, width: 1920, height: 1080, bandwidth: 3200000, codecs: "bad/codec?token=secret", urls: ["https://upos-sz-estgcos.bilivideo.com/77-80.m4s"] }
+  const aHigh = { id: 30280, width: 0, height: 0, bandwidth: 192000, codecs: "mp4a.40.2", urls: ["https://upos-sz-estgcos.bilivideo.com/77-30280.m4s"] }
+
+  // H1: playCid matches 77, but 360P track has CID 99 -> must be excluded even when >=1 track is observed
+  const cur = {
+    ...p, href, bv, part: 1, cid: "77", current: "77", playCid: "77",
+    videoTracks: [v1080, v720MixedBackup, v360WrongCid],
+    audioTracks: [aHigh],
+    video: [v1080, v720MixedBackup, v360WrongCid].flatMap(t => t.urls),
+    audio: aHigh.urls
+  }
+  const rows = [captured(v1080.urls[0]), captured(aHigh.urls[0])]
+  const stdPlan = choose(keyOf(href), cur, rows, { mediaMode: "full", quality: "standard" })
+  assert.equal(stdPlan.files[0].url, v720MixedBackup.urls[0])
+  // Backup URL with CID 99 must be stripped from fallbacks too
+  assert.deepEqual(stdPlan.files[0].fallbacks, [])
+
+  // H4: unsafe codecs string is stripped to ""
+  const highPlan = choose(keyOf(href), cur, rows, { mediaMode: "full", quality: "high" })
+  assert.equal(highPlan.meta.trackMeta.codecs, "")
+
+  // M1: missing player.part prevents selecting unobserved lower-res track -> falls back strictly to observed 1080P
+  const noPartCur = { ...cur, part: undefined }
+  const noPartPlan = choose(keyOf(href), noPartCur, rows, { mediaMode: "full", quality: "standard" })
+  assert.equal(noPartPlan.files[0].url, v1080.urls[0])
+  assert.deepEqual(noPartPlan.files[0].fallbacks, [])
+
+  // M2: raw videoTracks non-empty, all filtered out by CID, only audio observed -> throws AMBIGUOUS_MEDIA (not TypeError)
+  const allBadVideo = {
+    ...cur,
+    videoTracks: [v360WrongCid],
+    video: v360WrongCid.urls
+  }
+  assert.throws(
+    () => choose(keyOf(href), allBadVideo, [captured(aHigh.urls[0])], { mediaMode: "full", quality: "standard" }),
+    err => err.message === "AMBIGUOUS_MEDIA"
+  )
+})
+
+test("H2 + M3 + L2: strict subtitle ownership, non-string/out-of-bounds rejection, Chinese preference and candidate fallback", async () => {
+  // H2: empty ownership in API response must NOT be backfilled with expected values
+  const missingOwner = await fetchBilibiliSubtitles({ bvid: "BV1234567890", cid: "77", part: 1, duration: 30 }, {
+    fetcher: async () => new Response(JSON.stringify({
+      code: 0,
+      data: {
+        subtitle: { subtitles: [{ lan: "zh-CN", subtitle_url: "//aisubtitle.hdslb.com/bfs/sub.json" }] }
+      }
+    }), { status: 200 })
+  })
+  assert.equal(missingOwner, null)
+
+  // M3: non-string content (object) must be rejected, never coerced to "[object Object]"
+  assert.equal(normalizeSubtitles({
+    body: [{ from: 1, to: 2, content: { nested: "bad" } }]
+  }, { duration: 30 }), null)
+
+  // M3: segment starting beyond video duration (31..32 on 30s video) must be rejected
+  assert.equal(normalizeSubtitles({
+    body: [{ from: 31, to: 32, content: "beyond end" }]
+  }, { duration: 30 }), null)
+
+  // M3: valid segment with slight end overshoot (29..30.5 on 30s video) is clamped to duration 30
+  const clamped = normalizeSubtitles({
+    body: [{ from: 29, to: 30.5, content: "tail line" }]
+  }, { duration: 30 })
+  assert.equal(clamped.segments[0].start, 29)
+  assert.equal(clamped.segments[0].end, 30)
+
+  // L2: Chinese AI beats English manual
+  const picked = pickBestSubtitleTrack([
+    { lan: "en-US", lan_doc: "English", subtitle_url: "//aisubtitle.hdslb.com/en.json", type: 0 },
+    { lan: "ai-zh", lan_doc: "中文（AI）", subtitle_url: "//aisubtitle.hdslb.com/ai-zh.json", type: 1 }
+  ])
+  assert.equal(picked.lan, "ai-zh")
+
+  // L2: fallback to next candidate when top-ranked subtitle fails/is corrupt
+  const fallbackSub = await fetchBilibiliSubtitles({ bvid: "BV1234567890", cid: "77", part: 1, duration: 30 }, {
+    fetcher: async (u) => {
+      if (u.includes("api.bilibili.com")) {
+        return new Response(JSON.stringify({
+          code: 0,
+          data: {
+            bvid: "BV1234567890", cid: 77, page_no: 1,
+            subtitle: {
+              subtitles: [
+                { lan: "zh-CN", lan_doc: "中文", type: 0, subtitle_url: "//aisubtitle.hdslb.com/broken.json" },
+                { lan: "ai-zh", lan_doc: "中文（AI）", type: 1, subtitle_url: "//aisubtitle.hdslb.com/good.json" }
+              ]
+            }
+          }
+        }), { status: 200 })
+      }
+      if (u.endsWith("/broken.json")) return new Response(JSON.stringify({ body: [] }), { status: 200 })
+      return new Response(JSON.stringify({ body: [{ from: 0.5, to: 2.5, content: "次选字幕生效" }] }), { status: 200 })
+    }
+  })
+  assert.equal(fallbackSub.language, "ai-zh")
+  assert.equal(fallbackSub.segments[0].text, "次选字幕生效")
+})
+
+test("M7 + M8: HLS 503 retry respects activeLimit=1, serial branch retries 429, and error paths cancel streams", async () => {
+  const m3u8 = [
+    "#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:2",
+    "#EXTINF:2.0,", "s0.ts",
+    "#EXTINF:2.0,", "s1.ts",
+    "#EXTINF:2.0,", "s2.ts",
+    "#EXTINF:2.0,", "s3.ts",
+    "#EXT-X-ENDLIST"
+  ].join("\n")
+
+  // M7: 4 concurrent segments all hit 503 simultaneously -> retries must run serially (peak retry concurrency === 1)
+  let inFlightRetry = 0
+  let peakRetry = 0
+  const seenFirst = new Set()
+  const origFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async (url) => {
+      if (url.endsWith("p.m3u8")) return new Response(m3u8, { status: 200, headers: { "content-type": "application/vnd.apple.mpegurl" } })
+      const name = url.split("/").pop()
+      if (!seenFirst.has(name)) {
+        seenFirst.add(name)
+        return new Response("busy", { status: 503 })
+      }
+      inFlightRetry++
+      peakRetry = Math.max(peakRetry, inFlightRetry)
+      await new Promise(r => setTimeout(r, 15))
+      inFlightRetry--
+      return new Response("DATA-" + name, { status: 200, headers: { "content-type": "video/mp2t" } })
+    }
+    const plan = { type: "segmented", site: "mux", url: "https://test-streams.mux.dev/p.m3u8", meta: { key: "mux:player", duration: 8 } }
+    const task = { signal: new AbortController().signal, limit: 1024 * 1024, chunk: 4096, concurrency: 4, retryDelayMs: 10, maxRateLimitRetries: 2 }
+    const chunks = []
+    const end = await stream(plan, task, async m => { chunks.push(Buffer.from(m.data, "base64").toString()) })
+    assert.equal(end.parts, 4)
+    assert.equal(peakRetry, 1)
+    assert.equal(chunks.join(""), "DATA-s0.tsDATA-s1.tsDATA-s2.tsDATA-s3.ts")
+
+    // M7: serial branch (concurrency=1) also retries 429 with bounded backoff
+    let serialHits = 0
+    globalThis.fetch = async (url) => {
+      if (url.endsWith("p.m3u8")) return new Response(m3u8, { status: 200, headers: { "content-type": "application/vnd.apple.mpegurl" } })
+      if (url.endsWith("s0.ts") && serialHits++ === 0) return new Response("slow down", { status: 429 })
+      return new Response("OK", { status: 200, headers: { "content-type": "video/mp2t" } })
+    }
+    const serialTask = { signal: new AbortController().signal, limit: 1024 * 1024, chunk: 4096, concurrency: 1, retryDelayMs: 10, maxRateLimitRetries: 2 }
+    const serialEnd = await stream(plan, serialTask, async () => {})
+    assert.equal(serialEnd.parts, 4)
+    assert.equal(serialHits, 2)
+
+    // M8: get() cancels response body on HTTP 403 / content-length overflow
+    let canceledCount = 0
+    globalThis.fetch = async () => ({
+      status: 403,
+      headers: new Headers(),
+      body: { cancel: async () => { canceledCount++ } }
+    })
+    await assert.rejects(() => hlsGet("https://test-streams.mux.dev/s0.ts", new AbortController().signal, 100), /FAILED_DOWNLOAD_AUTH/)
+    assert.equal(canceledCount, 1)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+test("H4 + L3: extension diag sanitizer strips sensitive fields and sniffSeq wakes immediately on prior events", async () => {
+  // H4: strict allowlist strips path, srcPathPrefix, title, href, rawErr
+  const cleaned = sanitizeDiag({
+    stage: "SNIFFING",
+    errCode: "AMBIGUOUS_MEDIA",
+    rawErr: "secret https://cdn.example.com/token=abc123",
+    tabStatus: "complete",
+    obsCount: 2,
+    obsSummary: [{ host: "upos-sz-estgcos.bilivideo.com", path: "/secret/signed/path", type: "video/mp4", status: 206, reqType: "media" }],
+    dom: {
+      host: "www.bilibili.com",
+      href: "https://www.bilibili.com/video/BV1234567890?secret=1",
+      title: "Private Page Title",
+      visState: "hidden",
+      readyState: "complete",
+      videoCount: 1,
+      videos: [{ rs: 4, ns: 1, paused: false, muted: true, w: 640, h: 360, vw: 640, vh: 360, vis: "visible", dur: 12.5, srcKind: "https", srcHost: "upos-sz-estgcos.bilivideo.com", srcPathPrefix: "/signed/token", enc: false }]
+    }
+  })
+  const serialized = JSON.stringify(cleaned)
+  assert.ok(!serialized.includes("rawErr"))
+  assert.ok(!serialized.includes("secret"))
+  assert.ok(!serialized.includes("Private Page Title"))
+  assert.ok(!serialized.includes("srcPathPrefix"))
+  assert.ok(!serialized.includes("/signed/token"))
+  assert.equal(cleaned.errCode, "AMBIGUOUS_MEDIA")
+  assert.equal(cleaned.obsSummary[0].host, "upos-sz-estgcos.bilivideo.com")
+
+  // L3: event arriving before waitSniffTick registers wakes immediately
+  const j = { signal: new AbortController().signal, sniffSeq: 0, sniffWake: null }
+  const seenSeq = j.sniffSeq
+  notifySniff(j) // arrives during executeScript() before waitSniffTick is called
+  const t0 = Date.now()
+  await waitSniffTick(j, 5000, seenSeq)
+  assert.ok(Date.now() - t0 < 200, "waitSniffTick must resolve immediately when sniffSeq advanced")
+})

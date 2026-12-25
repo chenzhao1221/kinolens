@@ -18,8 +18,11 @@ export function isAllowedSubtitleURL(raw, site = "bili") {
 
 export function validateSubtitleOwner(expected, actual) {
   if (!expected || !actual) return false
-  if (expected.bvid && actual.bvid && String(actual.bvid) !== String(expected.bvid)) return false
-  if (!expected.cid || !actual.cid || String(actual.cid) !== String(expected.cid)) return false
+  // H2: Require independently verified CID from actual response (never backfilled).
+  const expCid = String(expected.cid || "")
+  const actCid = actual.cid != null && actual.cid !== "" ? String(actual.cid) : ""
+  if (!/^[1-9]\d{0,19}$/.test(expCid) || actCid !== expCid) return false
+  if (expected.bvid && actual.bvid != null && actual.bvid !== "" && String(actual.bvid) !== String(expected.bvid)) return false
   if (expected.part != null && actual.part != null && Number(actual.part) !== Number(expected.part)) return false
   return true
 }
@@ -30,8 +33,8 @@ function classifyBiliTrack(track) {
   return isAi ? "platform_auto" : "platform_manual"
 }
 
-export function pickBestSubtitleTrack(tracks, site = "bili") {
-  if (!Array.isArray(tracks) || !tracks.length) return null
+export function rankSubtitleTracks(tracks, site = "bili") {
+  if (!Array.isArray(tracks) || !tracks.length) return []
   const candidates = []
   for (const t of tracks) {
     const url = isAllowedSubtitleURL(t?.subtitle_url || t?.url, site)
@@ -39,10 +42,11 @@ export function pickBestSubtitleTrack(tracks, site = "bili") {
     const lan = String(t?.lan || "").toLowerCase()
     const sourceKind = classifyBiliTrack(t)
     const isZh = lan.includes("zh") || lan.includes("cn") || lan.includes("hans") || lan.includes("hant")
+    // L2: Chinese manual > Chinese AI > other manual > other AI
     let rank = 10
     if (sourceKind === "platform_manual" && isZh) rank = 0
-    else if (sourceKind === "platform_manual") rank = 1
-    else if (sourceKind === "platform_auto" && isZh) rank = 2
+    else if (sourceKind === "platform_auto" && isZh) rank = 1
+    else if (sourceKind === "platform_manual") rank = 2
     else rank = 3
     candidates.push({
       url,
@@ -53,11 +57,16 @@ export function pickBestSubtitleTrack(tracks, site = "bili") {
     })
   }
   candidates.sort((a, b) => a.rank - b.rank)
-  return candidates[0] || null
+  return candidates
+}
+
+export function pickBestSubtitleTrack(tracks, site = "bili") {
+  return rankSubtitleTracks(tracks, site)[0] || null
 }
 
 function cleanText(text) {
-  return String(text || "")
+  if (typeof text !== "string") return null
+  return text
     .replace(/<[^>]+>/g, "")
     .replace(/\s+/g, " ")
     .trim()
@@ -77,12 +86,15 @@ export function normalizeSubtitles(payload, meta = {}) {
     if (!item || typeof item !== "object") { invalid++; continue }
     const start = Number(item.from ?? item.start)
     const end = Number(item.to ?? item.end)
-    const text = cleanText(item.content ?? item.text)
+    // M3: Reject non-string subtitle content (never coerce objects to "[object Object]").
+    const rawText = item.content !== undefined ? item.content : item.text
+    if (typeof rawText !== "string") { invalid++; continue }
+    const text = cleanText(rawText)
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < 0) {
       invalid++; continue
     }
-    // Reject obvious millisecond-unit payloads or out-of-bounds timestamps
-    if (duration && (start > maxEnd || end > maxEnd)) {
+    // M3: Reject segments starting at or beyond video duration, or far past duration (e.g. ms units).
+    if (duration && (start >= duration || end > maxEnd)) {
       invalid++; continue
     }
     if (end < start) {
@@ -94,7 +106,11 @@ export function normalizeSubtitles(payload, meta = {}) {
     }
     if (!text) continue
     const clampedStart = prevStart >= 0 ? Math.max(start, prevStart) : start
-    const clampedEnd = Math.max(end, clampedStart)
+    if (duration && clampedStart >= duration) {
+      invalid++; continue
+    }
+    let clampedEnd = Math.max(end, clampedStart)
+    if (duration && clampedEnd > duration) clampedEnd = duration
     segments.push({
       start: Number(clampedStart.toFixed(3)),
       end: Number(clampedEnd.toFixed(3)),
@@ -131,6 +147,7 @@ export async function fetchBilibiliSubtitles(owner, { fetcher = globalThis.fetch
   ]
 
   let subTracks = null
+  let verifiedOwner = null
   for (const apiUrl of endpoints) {
     try {
       const resp = await fetcher(apiUrl, {
@@ -143,16 +160,17 @@ export async function fetchBilibiliSubtitles(owner, { fetcher = globalThis.fetch
       const json = await resp.json()
       if (json?.code !== 0 || !json?.data) continue
       const data = json.data
-      // Strictly verify response ownership matches authorized work
+      // H2: Strictly separate actual response ownership fields from expected request fields (no backfilling).
       const actualOwner = {
-        bvid: data.bvid || bvid,
-        cid: String(data.cid || cid),
-        part: data.page_no != null ? Number(data.page_no) : part
+        bvid: data.bvid != null ? String(data.bvid) : "",
+        cid: data.cid != null ? String(data.cid) : "",
+        part: data.page_no != null ? Number(data.page_no) : null
       }
       if (!validateSubtitleOwner({ bvid, cid, part }, actualOwner)) return null
       const list = data.subtitle?.subtitles
       if (Array.isArray(list) && list.length) {
         subTracks = list
+        verifiedOwner = actualOwner
         break
       }
     } catch {
@@ -160,32 +178,37 @@ export async function fetchBilibiliSubtitles(owner, { fetcher = globalThis.fetch
     }
   }
 
-  const picked = pickBestSubtitleTrack(subTracks, "bili")
-  if (!picked) return null
+  // L2: Try ranked subtitle tracks in order; fall back to next candidate if primary fails/corrupt/empty.
+  const ranked = rankSubtitleTracks(subTracks, "bili")
+  if (!ranked.length || !verifiedOwner) return null
 
-  try {
-    const subResp = await fetcher(picked.url, {
-      credentials: "omit",
-      redirect: "error",
-      referrerPolicy: "no-referrer",
-      cache: "no-store",
-      signal
-    })
-    if (!subResp || subResp.status !== 200) return null
-    const raw = await subResp.json()
-    return normalizeSubtitles(raw, {
-      provider: "bilibili",
-      sourceKind: picked.sourceKind,
-      language: picked.lan,
-      languageDoc: picked.lanDoc,
-      bvid,
-      cid,
-      part,
-      duration: owner.duration
-    })
-  } catch {
-    return null
+  for (const picked of ranked) {
+    try {
+      const subResp = await fetcher(picked.url, {
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        signal
+      })
+      if (!subResp || subResp.status !== 200) continue
+      const raw = await subResp.json()
+      const normalized = normalizeSubtitles(raw, {
+        provider: "bilibili",
+        sourceKind: picked.sourceKind,
+        language: picked.lan,
+        languageDoc: picked.lanDoc,
+        bvid: verifiedOwner.bvid || bvid,
+        cid: verifiedOwner.cid,
+        part: verifiedOwner.part != null ? verifiedOwner.part : part,
+        duration: owner.duration
+      })
+      if (normalized) return normalized
+    } catch {
+      // Try next candidate track
+    }
   }
+  return null
 }
 
 const ADAPTERS = {

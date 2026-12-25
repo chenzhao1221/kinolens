@@ -47,10 +47,17 @@ export function parse(text, url, site, master = true) {
   return {kind: init ? "fmp4" : "ts", parts: init ? [init, ...parts] : parts, duration}
 }
 
+async function cancelBody(r) {
+  try { await r?.body?.cancel?.() } catch { /* ignore */ }
+}
+
 export async function get(url, signal, limit) {
   const r = await fetch(url, {redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
     cache: "no-store", signal})
-  ensure(![401, 403].includes(r.status), "FAILED_DOWNLOAD_AUTH")
+  if ([401, 403].includes(r.status)) {
+    await cancelBody(r)
+    fail("FAILED_DOWNLOAD_AUTH")
+  }
   if ([408, 429, 502, 503, 504].includes(r.status)) {
     const err = new Error("NETWORK_TEMPORARY")
     if (r.status === 429 || r.status === 503) {
@@ -59,11 +66,17 @@ export async function get(url, signal, limit) {
       const ra = Number(r.headers?.get?.("retry-after"))
       if (Number.isFinite(ra) && ra > 0) err.retryAfterMs = Math.min(ra * 1000, 5000)
     }
+    await cancelBody(r)
     throw err
   }
-  ensure(r.status === 200 && r.body && !/text\/html|application\/json/i.test(r.headers.get("Content-Type")),
-    "FAILED_INTEGRITY_CHECK")
-  ensure(Number(r.headers.get("content-length")) <= limit, "QUOTA_EXCEEDED")
+  if (!(r.status === 200 && r.body && !/text\/html|application\/json/i.test(r.headers.get("Content-Type")))) {
+    await cancelBody(r)
+    fail("FAILED_INTEGRITY_CHECK")
+  }
+  if (!(Number(r.headers.get("content-length")) <= limit)) {
+    await cancelBody(r)
+    fail("QUOTA_EXCEEDED")
+  }
   return r
 }
 
@@ -72,12 +85,17 @@ async function playlist(url, site, signal, master) {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let size = 0, text = ""
-  while (true) {
-    const {done, value} = await reader.read()
-    if (done) break
-    size += value.length
-    ensure(size <= 1024 * 1024, unsupported)
-    text += decoder.decode(value, {stream: true})
+  try {
+    while (true) {
+      const {done, value} = await reader.read()
+      if (done) break
+      size += value.length
+      ensure(size <= 1024 * 1024, unsupported)
+      text += decoder.decode(value, {stream: true})
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {})
+    throw err
   }
   const p = parse(text + decoder.decode(), url, site, master)
   return p.variant ? playlist(p.variant, site, signal, false) : p
@@ -108,32 +126,56 @@ function encodeBase64(buf, used) {
 }
 
 async function streamSerial(kind, parts, plan, task, send) {
+  const maxRateLimitRetries = Math.max(0, Math.min(3, task.maxRateLimitRetries ?? 2))
+  const baseRetryMs = Math.max(0, task.retryDelayMs ?? 300)
   let seq = 0, bytes = 0
   const buf = new Uint8Array(task.chunk)
   for (const url of parts) {
-    const r = await get(url, task.signal, task.limit - bytes)
-    const reader = r.body.getReader()
-    let used = 0
-    async function flush(last) {
-      ensure(used > 0, "FAILED_INTEGRITY_CHECK")
-      task.signal.throwIfAborted()
-      await send({type:"CHUNK", kind, seq:seq++, byte_count:used, data:encodeBase64(buf, used), last})
-      used = 0
-    }
+    let attempt = 0
     while (true) {
-      const {value, done} = await reader.read()
-      if (done) break
-      bytes += value.length
-      ensure(bytes <= task.limit, "QUOTA_EXCEEDED")
-      for (let i = 0; i < value.length;) {
-        if (used === buf.length) await flush(false)
-        const n = Math.min(value.length - i, buf.length - used)
-        buf.set(value.subarray(i, i + n), used)
-        used += n
-        i += n
+      let r
+      try {
+        r = await get(url, task.signal, task.limit - bytes)
+      } catch (err) {
+        // M7: bounded per-segment backoff on 429/503 in serial branch
+        if (err?.rateLimited && !task.signal.aborted && attempt < maxRateLimitRetries) {
+          attempt++
+          const waitMs = err.retryAfterMs ?? Math.min(baseRetryMs * attempt, 2000)
+          await abortableDelay(waitMs, task.signal)
+          continue
+        }
+        throw err
+      }
+      const reader = r.body.getReader()
+      let used = 0
+      async function flush(last) {
+        ensure(used > 0, "FAILED_INTEGRITY_CHECK")
+        task.signal.throwIfAborted()
+        await send({type:"CHUNK", kind, seq:seq++, byte_count:used, data:encodeBase64(buf, used), last})
+        used = 0
+      }
+      try {
+        while (true) {
+          const {value, done} = await reader.read()
+          if (done) break
+          bytes += value.length
+          ensure(bytes <= task.limit, "QUOTA_EXCEEDED")
+          for (let i = 0; i < value.length;) {
+            if (used === buf.length) await flush(false)
+            const n = Math.min(value.length - i, buf.length - used)
+            buf.set(value.subarray(i, i + n), used)
+            used += n
+            i += n
+          }
+        }
+        await flush(true)
+        break
+      } catch (err) {
+        // M8: cancel reader on quota overflow or send failure
+        await reader.cancel().catch(() => {})
+        throw err
       }
     }
-    await flush(true)
   }
   return {type:"END", seq, bytes, parts:parts.length, ...plan.meta}
 }
@@ -163,6 +205,8 @@ export async function stream(plan, task, send) {
   let deliveredBytes = 0
   let fetchedBytes = 0
   let bufferedBytes = 0
+  let reservedBytes = 0
+  let estimatedSegBytes = Math.min(maxBufferBytes, Math.max(1, task.chunk))
   let nextFetch = 0
   let nextDeliver = 0
   let inFlight = 0
@@ -170,95 +214,133 @@ export async function stream(plan, task, send) {
   let fatalError = null
   const buffered = new Map()
   const workers = new Set()
-  let wakeResolve = null
+  const retryQueue = []
+  const retryTimers = new Set()
+  const waiters = new Set()
 
   function wake() {
-    if (wakeResolve) {
-      const r = wakeResolve
-      wakeResolve = null
-      r()
+    if (waiters.size) {
+      const list = [...waiters]
+      waiters.clear()
+      for (const r of list) r()
     }
   }
   function waitEvent() {
-    return new Promise(resolve => { wakeResolve = resolve })
+    return new Promise(resolve => { waiters.add(resolve) })
   }
 
-  async function fetchOne(idx) {
+  function scheduleRetry(idx, attempt, waitMs) {
+    const readyAt = Date.now() + waitMs
+    retryQueue.push({ idx, attempt, readyAt })
+    retryQueue.sort((a, b) => a.idx - b.idx)
+    const timer = setTimeout(() => {
+      retryTimers.delete(timer)
+      pump()
+      wake()
+    }, waitMs)
+    retryTimers.add(timer)
+  }
+
+  async function fetchOne(idx, attempt) {
     const url = parts[idx]
-    let attempt = 0
-    while (true) {
-      let segBytes = 0
-      const segChunks = []
-      try {
+    let segBytes = 0
+    let myReserved = Math.min(maxBufferBytes, estimatedSegBytes)
+    reservedBytes += myReserved
+    const segChunks = []
+    let reader = null
+    try {
+      inner.signal.throwIfAborted()
+      const remaining = task.limit - fetchedBytes
+      ensure(remaining > 0, "QUOTA_EXCEEDED")
+      const r = await get(url, inner.signal, remaining)
+      reader = r.body.getReader()
+      while (true) {
+        // M6: backpressure on non-head-of-line prefetches if buffer cap is reached
+        while (idx !== nextDeliver && bufferedBytes >= maxBufferBytes && !fatalError && !inner.signal.aborted) {
+          await waitEvent()
+        }
         inner.signal.throwIfAborted()
-        const remaining = task.limit - fetchedBytes
-        ensure(remaining > 0, "QUOTA_EXCEEDED")
-        const r = await get(url, inner.signal, remaining)
-        const reader = r.body.getReader()
-        while (true) {
-          const {value, done} = await reader.read()
-          if (done) break
-          if (!value?.length) continue
-          segBytes += value.length
-          fetchedBytes += value.length
-          bufferedBytes += value.length
-          if (fetchedBytes > task.limit) fail("QUOTA_EXCEEDED")
-          segChunks.push(value)
+        const {value, done} = await reader.read()
+        if (done) break
+        if (!value?.length) continue
+        segBytes += value.length
+        fetchedBytes += value.length
+        bufferedBytes += value.length
+        if (myReserved > 0) {
+          const release = Math.min(myReserved, value.length)
+          myReserved -= release
+          reservedBytes -= release
         }
-        ensure(segBytes > 0, "FAILED_INTEGRITY_CHECK")
-        let combined
-        if (segChunks.length === 1) {
-          combined = segChunks[0]
-        } else {
-          combined = new Uint8Array(segBytes)
-          let off = 0
-          for (const c of segChunks) {
-            combined.set(c, off)
-            off += c.length
-          }
+        if (fetchedBytes > task.limit) fail("QUOTA_EXCEEDED")
+        segChunks.push(value)
+      }
+      ensure(segBytes > 0, "FAILED_INTEGRITY_CHECK")
+      // Release any leftover reservation
+      if (myReserved > 0) {
+        reservedBytes -= myReserved
+        myReserved = 0
+      }
+      estimatedSegBytes = Math.min(maxBufferBytes, Math.max(estimatedSegBytes, segBytes))
+      // M6: store chunk list directly without duplicating into a contiguous Uint8Array
+      buffered.set(idx, { chunks: segChunks, length: segBytes })
+    } catch (err) {
+      await reader?.cancel?.().catch(() => {})
+      if (myReserved > 0) {
+        reservedBytes -= myReserved
+        myReserved = 0
+      }
+      // Roll back partial bytes from failed attempt before retry or abort
+      fetchedBytes -= segBytes
+      bufferedBytes -= segBytes
+      if (err?.rateLimited && !inner.signal.aborted) {
+        // M7: proactively throttle down to serial and route retry back through scheduler queue
+        activeLimit = 1
+        if (attempt < maxRateLimitRetries) {
+          const nextAttempt = attempt + 1
+          const waitMs = err.retryAfterMs ?? Math.min(baseRetryMs * nextAttempt, 2000)
+          scheduleRetry(idx, nextAttempt, waitMs)
+          return
         }
-        buffered.set(idx, combined)
-        return
-      } catch (err) {
-        // Roll back partial bytes from failed attempt before retry or abort
-        fetchedBytes -= segBytes
-        bufferedBytes -= segBytes
-        if (err?.rateLimited && !inner.signal.aborted) {
-          // Proactively throttle down to serial on 429/503
-          activeLimit = 1
-          if (attempt < maxRateLimitRetries) {
-            attempt++
-            const waitMs = err.retryAfterMs ?? Math.min(baseRetryMs * attempt, 2000)
-            try {
-              await abortableDelay(waitMs, inner.signal)
-              continue
-            } catch (abortErr) {
-              if (!fatalError) { fatalError = abortErr; inner.abort(abortErr) }
-              return
-            }
-          }
-        }
-        if (!fatalError) {
-          fatalError = err
-          inner.abort(err)
-        }
-        return
+      }
+      if (!fatalError) {
+        fatalError = err
+        inner.abort(err)
       }
     }
   }
 
+  function hasHeadSlot(idx) {
+    return idx === nextDeliver && inFlight === 0
+  }
+
   function pump() {
-    while (
-      !fatalError &&
-      !inner.signal.aborted &&
-      nextFetch < parts.length &&
-      inFlight < activeLimit &&
-      (nextFetch - nextDeliver) < maxPrefetch &&
-      (bufferedBytes < maxBufferBytes || nextFetch === nextDeliver)
-    ) {
-      const idx = nextFetch++
+    while (!fatalError && !inner.signal.aborted && inFlight < activeLimit) {
+      const now = Date.now()
+      // Prioritize ready retries (lowest idx first) so head-of-line unblocks first under activeLimit=1
+      const readyRetryPos = retryQueue.findIndex(e => e.readyAt <= now)
+      let job = null
+      if (readyRetryPos !== -1) {
+        const cand = retryQueue[readyRetryPos]
+        if (bufferedBytes + reservedBytes < maxBufferBytes || hasHeadSlot(cand.idx)) {
+          job = retryQueue.splice(readyRetryPos, 1)[0]
+        } else {
+          break
+        }
+      } else if (retryQueue.length > 0 && activeLimit === 1) {
+        // Under serial throttle, wait for earlier queued retry rather than launching a newer segment ahead of it
+        break
+      } else if (
+        nextFetch < parts.length &&
+        (nextFetch - nextDeliver) < maxPrefetch &&
+        (bufferedBytes + reservedBytes < maxBufferBytes || hasHeadSlot(nextFetch))
+      ) {
+        job = { idx: nextFetch++, attempt: 0 }
+      } else {
+        break
+      }
+
       inFlight++
-      const p = fetchOne(idx).finally(() => {
+      const p = fetchOne(job.idx, job.attempt).finally(() => {
         inFlight--
         workers.delete(p)
         pump()
@@ -283,6 +365,7 @@ export async function stream(plan, task, send) {
       bufferedBytes -= seg.length
       nextDeliver++
       pump()
+      wake()
 
       let used = 0
       async function flush(last) {
@@ -291,12 +374,14 @@ export async function stream(plan, task, send) {
         await send({type:"CHUNK", kind, seq:seq++, byte_count:used, data:encodeBase64(buf, used), last})
         used = 0
       }
-      for (let i = 0; i < seg.length;) {
-        if (used === buf.length) await flush(false)
-        const n = Math.min(seg.length - i, buf.length - used)
-        buf.set(seg.subarray(i, i + n), used)
-        used += n
-        i += n
+      for (const chunk of seg.chunks) {
+        for (let i = 0; i < chunk.length;) {
+          if (used === buf.length) await flush(false)
+          const n = Math.min(chunk.length - i, buf.length - used)
+          buf.set(chunk.subarray(i, i + n), used)
+          used += n
+          i += n
+        }
       }
       await flush(true)
       deliveredBytes += seg.length
@@ -307,8 +392,13 @@ export async function stream(plan, task, send) {
     throw err
   } finally {
     task.signal.removeEventListener("abort", onOuterAbort)
+    for (const t of retryTimers) clearTimeout(t)
+    retryTimers.clear()
+    retryQueue.length = 0
     buffered.clear()
     bufferedBytes = 0
+    reservedBytes = 0
+    wake()
     await Promise.allSettled([...workers])
   }
 }

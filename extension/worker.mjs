@@ -1,4 +1,4 @@
-import {observe} from "./sniffer.mjs"
+import {observe, notifySniff, waitSniffTick, sanitizeDiag} from "./sniffer.mjs"
 import {choose, inspectPlayer, keyOf, fail, ensure} from "./adapters/select.mjs"
 import {stream} from "./hls.mjs"
 import {getSubtitleAdapter} from "./adapters/subtitles.mjs"
@@ -19,31 +19,6 @@ function send(j, payload) {
 function remember(j) {
   const {job_id, attempt, tabId, downloads, deadline, state} = j
   return chrome.storage.local.set({task:{job_id, attempt, tabId, downloads, deadline, state, ruleIds}})
-}
-function notifySniff(j) {
-  if (!j?.sniffWake) return
-  const wake = j.sniffWake
-  j.sniffWake = null
-  wake()
-}
-function waitSniffTick(j, ms) {
-  if (j.signal.aborted) return Promise.reject(j.signal.reason || new Error("CANCELED"))
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(done, ms)
-    function done() {
-      clearTimeout(timer)
-      j.signal.removeEventListener("abort", onAbort)
-      if (j.sniffWake === done) j.sniffWake = null
-      resolve()
-    }
-    function onAbort() {
-      clearTimeout(timer)
-      if (j.sniffWake === done) j.sniffWake = null
-      reject(j.signal.reason || new Error("CANCELED"))
-    }
-    j.sniffWake = done
-    j.signal.addEventListener("abort", onAbort, {once: true})
-  })
 }
 function abort(j, reason) {
   if (j.signal.aborted) return
@@ -100,49 +75,46 @@ async function open(j) {
 }
 
 function safeHost(u) {
-  try { return new URL(u).hostname } catch { return '' }
+  try { return new URL(u).hostname } catch { return "" }
 }
-function safePathPrefix(u) {
-  try { return new URL(u).pathname.slice(0, 36) } catch { return '' }
-}
+// H4: Diagnostics collect only non-sensitive structured metadata (no URL paths, no page titles, no raw errors).
 function inspectDiag() {
-  const vids = [...document.querySelectorAll('video')].slice(0, 6).map(v => {
+  const vids = [...document.querySelectorAll("video")].slice(0, 6).map(v => {
     const r = v.getBoundingClientRect()
-    const s = v.currentSrc || ''
-    let srcKind = 'empty', srcHost = '', srcPathPrefix = ''
-    if (s.startsWith('blob:')) srcKind = 'blob'
-    else if (s.startsWith('https:')) {
-      srcKind = 'https'
-      try { const u = new URL(s); srcHost = u.hostname; srcPathPrefix = u.pathname.slice(0, 36) } catch {}
-    } else if (s) srcKind = s.split(':')[0].slice(0, 12)
+    const s = v.currentSrc || ""
+    let srcKind = "empty", srcHost = ""
+    if (s.startsWith("blob:")) srcKind = "blob"
+    else if (s.startsWith("https:")) {
+      srcKind = "https"
+      try { srcHost = new URL(s).hostname } catch {}
+    } else if (s) srcKind = s.split(":")[0].slice(0, 12)
     return {
       rs: v.readyState, ns: v.networkState, paused: v.paused, muted: v.muted,
       w: Math.round(r.width), h: Math.round(r.height), vw: v.videoWidth, vh: v.videoHeight,
       vis: getComputedStyle(v).visibility, dur: Number.isFinite(v.duration) ? Number(v.duration.toFixed(2)) : null,
-      srcKind, srcHost, srcPathPrefix, enc: !!v.mediaKeys,
-      aweme: v.closest('[data-aweme-id]')?.dataset?.awemeId || ''
+      srcKind, srcHost, enc: !!v.mediaKeys
     }
   })
   const out = {
-    href: location.origin + location.pathname.slice(0, 64),
-    title: document.title.slice(0, 48),
+    host: location.hostname,
     visState: document.visibilityState,
     readyState: document.readyState,
-    videoCount: document.querySelectorAll('video').length,
+    videoCount: document.querySelectorAll("video").length,
     videos: vids
   }
-  if (location.hostname === 'www.bilibili.com') {
+  if (location.hostname === "www.bilibili.com") {
     const st = window.__INITIAL_STATE__
     const info = st?.videoData
-    const p = Number(new URL(location.href).searchParams.get('p') || 1)
+    const p = Number(new URL(location.href).searchParams.get("p") || 1)
     const play = window.__playinfo__?.data
+    const cid = String(info?.pages?.find(i => i.page === p)?.cid || "")
+    const current = String(st?.cid || info?.cid || "")
     out.bili = {
-      hasInit: !!st, hasPlay: !!play, bv: info?.bvid || '',
-      p, cid: String(info?.pages?.find(i => i.page === p)?.cid || ''),
-      current: String(st?.cid || info?.cid || ''),
-      playCid: String(play?.cid || ''),
+      hasInit: !!st, hasPlay: !!play, p,
       vCount: (play?.dash?.video || []).length,
-      aCount: (play?.dash?.audio || []).length
+      aCount: (play?.dash?.audio || []).length,
+      hasCid: !!cid,
+      cidMatch: !!(cid && current && cid === current)
     }
   }
   return out
@@ -151,15 +123,16 @@ function inspectDiag() {
 async function sniff(j) {
   const end = Date.now() + 25000
   let ambiguous = false
-  let lastErr = ''
+  let lastErr = ""
   do {
+    const seenSeq = j.sniffSeq || 0
     await guard(j)
     const rows = [...j.observed.values()]
     const curTab = rows.length ? null : await chrome.tabs.get(j.tabId).catch(() => null)
     if (rows.length || curTab?.status === "complete") {
       if (rows.length) ambiguous = true
       const [probe] = await chrome.scripting.executeScript({
-        target:{tabId:j.tabId}, world:'MAIN', func:inspectPlayer
+        target:{tabId:j.tabId}, world:"MAIN", func:inspectPlayer
       }).catch(() => [])
       if (probe?.result) {
         try {
@@ -168,28 +141,28 @@ async function sniff(j) {
           await guard(j)
           return plan
         } catch (e) {
-          lastErr = e.message
-          if (e.message !== 'AMBIGUOUS_MEDIA') throw e
+          lastErr = codes.has(e?.message) ? e.message : ""
+          if (e.message !== "AMBIGUOUS_MEDIA") throw e
         }
       }
     }
-    await waitSniffTick(j, 350)
-    if (!j.signal.aborted) await pause(25)
+    await waitSniffTick(j, 350, seenSeq)
+    if (!j.signal.aborted && (j.sniffSeq || 0) === seenSeq) await pause(25)
   } while (Date.now() < end)
   const tab = await chrome.tabs.get(j.tabId).catch(() => null)
   const [diagProbe] = await chrome.scripting.executeScript({
-    target:{tabId:j.tabId}, world:'MAIN', func:inspectDiag
+    target:{tabId:j.tabId}, world:"MAIN", func:inspectDiag
   }).catch(() => [])
   const obsSummary = [...j.observed.values()].slice(0, 15).map(r => ({
-    host: safeHost(r.url), path: safePathPrefix(r.url), type: String(r.type || '').split(';')[0],
-    status: r.status || 0, reqType: r.reqType || ''
+    host: safeHost(r.url), type: String(r.type || "").split(";")[0],
+    status: r.status || 0, reqType: r.reqType || ""
   }))
   const allHosts = [...(j.seenHosts || [])].slice(0, 20)
-  send(j, {type:'DIAG', diag:{
-    tabStatus: tab?.status || '', obsCount: j.observed.size,
+  send(j, {type:"DIAG", diag: sanitizeDiag({
+    tabStatus: tab?.status || "", obsCount: j.observed.size,
     obsSummary, allHosts, lastErr, dom: diagProbe?.result || null
-  }})
-  fail(ambiguous ? 'AMBIGUOUS_MEDIA' : 'FAILED_SNIFF_TIMEOUT')
+  })})
+  fail(ambiguous ? "AMBIGUOUS_MEDIA" : "FAILED_SNIFF_TIMEOUT")
 }
 function owned(j, d) {
   return d?.byExtensionId === chrome.runtime.id &&
@@ -271,7 +244,7 @@ async function cleanup(j, recovered = false) {
 async function start(m) {
   const controller = new AbortController()
   const j = active = {...m, start:keyOf(m.url), controller, signal:controller.signal, port,
-    downloads:[], observed:new Map(), seenHosts:new Set(), state:"OPENING_TAB", deadline:Date.now()+1800000}
+    downloads:[], observed:new Map(), seenHosts:new Set(), sniffSeq:0, state:"OPENING_TAB", deadline:Date.now()+1800000}
   let error
   try {
     await chrome.alarms.create("timeout", {when:j.deadline})
@@ -304,7 +277,7 @@ async function start(m) {
     error = codes.has(raw) ? raw : "DOWNLOAD_FAILED"
     if (error === "TAB_RELEASED") j.released = true
     if (error !== "CANCELED" && error !== "AMBIGUOUS_MEDIA" && error !== "FAILED_SNIFF_TIMEOUT") {
-      send(j, {type:"DIAG", diag:{stage:j.state, errCode:error, rawErr:raw.replace(/https?:\/\/\S+/g, "<url>").slice(0, 120)}})
+      send(j, {type:"DIAG", diag: sanitizeDiag({stage:j.state, errCode:error})})
     }
   } finally {
     await cleanup(j).catch(() => {})
@@ -362,4 +335,3 @@ chrome.storage.local.get("task").then(async ({task}) => {
 
 chrome.webRequest.onResponseStarted.addListener(d => { if (observe(active, d)) notifySniff(active) },
   {urls:["https://*/*"]}, ["responseHeaders"])
-

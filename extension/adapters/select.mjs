@@ -1,5 +1,6 @@
 export const fail = code => { throw new Error(code) }
 export const ensure = (ok, code = "AMBIGUOUS_MEDIA") => { if (!ok) fail(code) }
+const SAFE_CODEC = /^[a-zA-Z0-9._,-]{1,64}$/
 const hosts = {
   dy: ["douyinvod.com", "douyin.com", "bytecdn.cn"],
   bili: ["bilivideo.com", "bilivideo.cn"],
@@ -135,9 +136,15 @@ function codecRank(codecs) {
   return 3
 }
 
+function sanitizeCodec(codecs) {
+  const c = String(codecs || "").trim()
+  return SAFE_CODEC.test(c) ? c : ""
+}
+
 function pickBestVideoTrack(tracks, policy) {
+  if (!Array.isArray(tracks) || !tracks.length) return null
   const withDim = tracks.filter(t => t.height > 0)
-  if (!withDim.length) return tracks[0]
+  if (!withDim.length) return tracks[0] || null
   if (policy.mode === "high") {
     return [...withDim].sort((a, b) => (b.height - a.height) || (b.bandwidth - a.bandwidth) || (codecRank(a.codecs) - codecRank(b.codecs)))[0]
   }
@@ -177,7 +184,7 @@ function normalizeBiliTracks(structured, bareUrls, site, cidOk) {
       width: Number(t.width) || 0,
       height: Number(t.height) || 0,
       bandwidth: Number(t.bandwidth) || 0,
-      codecs: String(t.codecs || ""),
+      codecs: sanitizeCodec(t.codecs),
       mimeType: String(t.mimeType || ""),
       frameRate: String(t.frameRate || ""),
       urls: valid(t.urls || [t.baseUrl, t.base_url, ...(t.backupUrl || t.backup_url || [])])
@@ -187,15 +194,24 @@ function normalizeBiliTracks(structured, bareUrls, site, cidOk) {
   return urls.length ? [{ id: 0, width: 0, height: 0, bandwidth: 0, codecs: "", mimeType: "", frameRate: "", urls }] : []
 }
 
-function pickTrackUrl(track, captured, peerUrl) {
+function pickTrackUrl(track, captured, peerUrl, observedOnly = false) {
+  if (!track || !Array.isArray(track.urls) || !track.urls.length) return null
   const cap = track.urls.find(u => captured.has(u))
   if (cap) return cap
+  if (observedOnly) return null
   if (peerUrl) {
     const peerHost = new URL(peerUrl).hostname
     const sameHost = track.urls.find(u => new URL(u).hostname === peerHost)
     if (sameHost) return sameHost
   }
   return track.urls[0]
+}
+
+function buildFallbacks(track, chosenUrl, captured, allowUnobserved) {
+  const pool = track?.urls || []
+  return [...new Set(pool)]
+    .filter(u => u !== chosenUrl && (allowUnobserved || captured.has(u)))
+    .slice(0, 3)
 }
 
 export function choose(start, player, rows, options = {}) {
@@ -219,12 +235,22 @@ export function choose(start, player, rows, options = {}) {
     duration: Number.isFinite(player.duration) && player.duration > 0 ? player.duration : null}
   if (site === "bili") {
     const [, bv, partStr] = key.split(":")
-    const cid = player.cid
-    ensure(player.bv === bv && /^[1-9]\d{0,19}$/.test(cid) && player.current === cid)
+    const cid = String(player.cid || "")
+    ensure(player.bv === bv && /^[1-9]\d{0,19}$/.test(cid) && String(player.current || "") === cid)
     if (player.part != null) ensure(String(player.part) === partStr)
-    if (player.playCid) ensure(String(player.playCid) === cid)
+    if (player.playCid != null && player.playCid !== "") ensure(String(player.playCid) === cid)
 
-    const cidOk = url => player.playCid ? String(player.playCid) === cid : new RegExp("(?:^|/)" + cid + "(?:-|/|\\.)").test(new URL(url).pathname)
+    // H1: Validate CID on EVERY candidate URL (primary + backup); never short-circuit on playCid alone.
+    const cidPattern = new RegExp("(?:^|/)" + cid + "(?:-|/|\\.)")
+    const cidOk = url => {
+      const pathname = new URL(url).pathname
+      if (!cidPattern.test(pathname)) return false
+      const base = pathname.split("/").pop() || ""
+      const fileCid = base.match(/^([1-9]\d{0,19})(?:-|\.)/)
+      if (fileCid && fileCid[1] !== cid) return false
+      return true
+    }
+
     const hasStructuredVideo = Array.isArray(player.videoTracks) && player.videoTracks.length > 0
     const hasStructuredAudio = Array.isArray(player.audioTracks) && player.audioTracks.length > 0
     const vTracks = normalizeBiliTracks(player.videoTracks, player.video, site, cidOk)
@@ -241,26 +267,32 @@ export function choose(start, player, rows, options = {}) {
     ensure(hasAnyObserved)
 
     const mediaMode = options.mediaMode || "full"
-    // Ownership evidence is sufficient to pick an unobserved lower-res track only when
-    // structured metadata is present, BV/CID/part are verified, and >=1 track is observed.
-    const canPickUnobservedVideo = hasStructuredVideo && hasAnyObserved
+    // M1: Unobserved track selection requires verified part + structured tracks + per-URL CID validation + >=1 observed.
+    const partVerified = player.part != null && String(player.part) === partStr
+    const canPickUnobservedVideo = hasStructuredVideo && hasAnyObserved && partVerified
+    const canPickUnobservedAudio = hasStructuredAudio && Boolean(vCapUrl) && partVerified
 
-    // Select audio track (prefer lowest bandwidth among observed/available for ASR efficiency)
+    // Select audio track (prefer observed; otherwise verified unobserved when allowed)
     let chosenAudioTrack = null
     let audioUrl = null
+    let audioAllowUnobserved = false
     if (mediaMode !== "video_only") {
       if (aObsTracks.length) {
         chosenAudioTrack = aObsTracks[0]
-        audioUrl = pickTrackUrl(chosenAudioTrack, captured, vCapUrl)
-      } else if (player.deferred || (hasStructuredAudio && vCapUrl)) {
+        audioUrl = pickTrackUrl(chosenAudioTrack, captured, vCapUrl, true)
+        audioAllowUnobserved = canPickUnobservedAudio || !!player.deferred
+      } else if (canPickUnobservedAudio || (player.deferred && vCapUrl)) {
         chosenAudioTrack = [...aTracks].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))[0] || null
-        if (chosenAudioTrack) audioUrl = pickTrackUrl(chosenAudioTrack, captured, vCapUrl)
+        if (chosenAudioTrack) {
+          audioUrl = pickTrackUrl(chosenAudioTrack, captured, vCapUrl, false)
+          audioAllowUnobserved = true
+        }
       }
       ensure(audioUrl)
     }
 
     if (mediaMode === "audio_only" || mediaMode === "text_only") {
-      const aFallbacks = [...new Set([...(chosenAudioTrack?.urls || []), ...aAllUrls])].filter(u => u !== audioUrl).slice(0, 3)
+      const aFallbacks = buildFallbacks(chosenAudioTrack, audioUrl, captured, audioAllowUnobserved)
       return {
         type: "separate", site, mediaMode: "audio_only",
         meta: { ...meta, cid, bvid: bv, part: Number(partStr), audioOnly: true },
@@ -272,27 +304,33 @@ export function choose(start, player, rows, options = {}) {
     // otherwise fall back strictly to observed track.
     let chosenVideoTrack = null
     let videoUrl = null
+    let videoAllowUnobserved = false
     if (canPickUnobservedVideo) {
       const policy = parseQualityPolicy(options.quality)
       chosenVideoTrack = pickBestVideoTrack(vTracks, policy)
-      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl || vCapUrl)
+      // M2: explicitly reject with AMBIGUOUS_MEDIA when filtered video tracks are empty
+      ensure(chosenVideoTrack)
+      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl || vCapUrl, false)
+      videoAllowUnobserved = true
     } else if (vObsTracks.length) {
       chosenVideoTrack = vObsTracks[0]
-      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl)
+      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl, true)
+      videoAllowUnobserved = !!player.deferred
     } else if (player.deferred && aCapUrl && vTracks.length) {
       chosenVideoTrack = vTracks[0]
-      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl)
+      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl, false)
+      videoAllowUnobserved = true
     }
     ensure(videoUrl)
     if (audioUrl) ensure(videoUrl !== audioUrl)
 
-    const vFallbacks = [...new Set([...(chosenVideoTrack?.urls || []), ...vAllUrls])].filter(u => u !== videoUrl).slice(0, 3)
+    const vFallbacks = buildFallbacks(chosenVideoTrack, videoUrl, captured, videoAllowUnobserved)
     const trackMeta = chosenVideoTrack && chosenVideoTrack.height ? {
       qualityId: chosenVideoTrack.id,
       width: chosenVideoTrack.width,
       height: chosenVideoTrack.height,
       bandwidth: chosenVideoTrack.bandwidth,
-      codecs: chosenVideoTrack.codecs,
+      codecs: sanitizeCodec(chosenVideoTrack.codecs),
       observed: chosenVideoTrack.urls.some(u => captured.has(u))
     } : undefined
 
@@ -304,7 +342,7 @@ export function choose(start, player, rows, options = {}) {
       }
     }
 
-    const aFallbacks = [...new Set([...(chosenAudioTrack?.urls || []), ...aAllUrls])].filter(u => u !== audioUrl).slice(0, 3)
+    const aFallbacks = buildFallbacks(chosenAudioTrack, audioUrl, captured, audioAllowUnobserved)
     return {
       type: "separate", site, mediaMode: "full",
       meta: { ...meta, cid, bvid: bv, part: Number(partStr), ...(trackMeta ? { trackMeta } : {}) },
