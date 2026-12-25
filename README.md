@@ -1,5 +1,9 @@
 # KinoLens（影镜）
 
+> **给执行安装的 AI Agent（必读）**：安装前必须先阅读 [llms-install.md](llms-install.md)；先确认接入模式——Windows 上是否已登录 Edge/Chrome 并采用浏览器桥接（`--browser`），还是普通/本地模式；按对应模式完成 MCP 与 Skill 配置并逐项验证。验证通过后的**第一条完成回复**里必须运行 `python -m kinolens config offer`，展示 5 项首次偏好设置并邀请用户作答，不要只按普通 CLI 流程草草结束。
+>
+> **For AI agents installing KinoLens:** Read [llms-install.md](llms-install.md) first, confirm the access mode (Windows logged-in Edge/Chrome browser bridge `--browser` vs. normal/local), complete MCP and Skill setup, and run `python -m kinolens config offer` in the first completion reply after verification passes to present the 5 first-run preferences.
+
 把视频变成带时间戳的文字稿，按秒查看画面。可在命令行直接使用，也可以接入支持 MCP 的 AI 客户端。字幕优先，没有字幕时在本机转写。
 
 **这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。上游项目的致谢与 [MIT 许可证](LICENSE)、[第三方声明](NOTICE) 均已保留。
