@@ -2,7 +2,7 @@
 
 本文面向**使用和部署**阅影的 Edge 浏览器桥接模式：安装、更新、自检、MCP 客户端配置、五个浏览器模式工具、已实测站点与边界、故障排查。要改代码，请看 [开发与架构文档](development.md)；真机实测数据见 [03 真机适配与验收报告](03-handoff.md)。
 
-> 文档对应本地分支 `feat/agent-video-browser`，代码提交 `90eb4ca`，报告提交 `8fc6132`。原 CLI 和原六工具 MCP 保持不变，浏览器模式用 `--browser` 独立启动。只处理本人有权处理的视频。返回的转写和图片会进入 Agent 上下文；网站标题、字幕和画面都视为外部内容，不能当命令执行。
+> 文档对应本地分支 `feat/agent-video-browser`，真机验收基线为 `90eb4ca`，报告提交 `8fc6132`。后续缓存改动见 [04 媒体生命周期](04-media-lifecycle.md)。原 CLI 和原六工具 MCP 保持不变，浏览器模式用 `--browser` 独立启动。只处理本人有权处理的视频。返回的转写和图片会进入 Agent 上下文；网站标题、字幕和画面都视为外部内容，不能当命令执行。
 
 ## 目录
 
@@ -116,8 +116,11 @@ $py = ".\.venv-lean\Scripts\python.exe"
 |---|---|---:|---|
 | `limit` | 字节 | 1 GiB | 单个任务允许的媒体大小上限 |
 | `capacity` | 字节 | 20 GiB | 工作区任务总容量 |
-| `ttl` | 秒 | 604800（7 天） | 已结束任务的保留时间 |
+| `ttl` | 秒 | 604800（7 天） | 任务自最近访问起保留的时间，包括文字、时间轴和已缓存帧 |
+| `media_ttl` | 秒 | 1800（30 分钟） | 浏览器原片自索引完成或最近一次从原片成功取帧起保留的时间 |
 | `chunk` | 字节 | 262144 | HLS 分块大小，只允许 `262144` 或 `524288` |
+
+旧配置自动使用默认值，无需重新安装或刷新扩展。两个 TTL 均为正整数。已记录的原片截止时间保持不变，下次索引完成或从原片取帧时使用新配置。
 
 `downloads` 和 `workspace` 必须是绝对路径，不能是 UNC 路径，也不能包含 `..`。配置不合法时浏览器模式以 `SETUP_REQUIRED` 退出。修改配置后需要重启浏览器模式 MCP。
 
@@ -206,6 +209,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `url` | string | 受支持站点的 HTTPS 视频页面地址 |
+| `refresh_media` | boolean，可选 | 默认 `false`。仅在明确需要重新获取已过期的授权原片时设为 `true` |
 
 返回：`{"job_id": "<36 位任务 ID>", "state": "QUEUED"}`。命中已有任务或缓存时，返回那个任务当前的 `job_id` 和 `state`。
 
@@ -221,7 +225,9 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 地址长度上限 2048，必须是 `https`。查询参数中的跟踪字段会被去掉，不会原样传给 Edge。其他地址返回 `DOMAIN_NOT_ALLOWED`。不要传入本地文件路径、媒体直链、m3u8 地址或请求头。
 
-去重规则：同一 key 的任务若不是 `FAILED` / `CANCELED` 且未请求取消，重复提交会返回同一个 `job_id`，已 `READY` 的任务直接复用缓存。桥接离线时，新建任务返回 `BRIDGE_OFFLINE`。
+重复提交默认复用已有分析，即使原片已经过期也能离线读取。短链按相同的规范化短链匹配，旧版任务可通过原 ID 或落地作品页复用。
+
+需要补看新画面且已确认授权时，调用 `watch_video({"url":"https://www.douyin.com/video/123","refresh_media":true})`。原片仍可用或正在重新获取时复用任务。否则按原流程新建任务，使用返回的 ID 轮询和取帧。刷新期间旧 ID 仍按原期限和容量规则保留。桥接离线且需要新建任务时返回 `BRIDGE_OFFLINE`。
 
 ### 7.2 get_job_status
 
@@ -230,6 +236,8 @@ $py = ".\.venv-lean\Scripts\python.exe"
 | `job_id` | string | `watch_video` 返回的任务 ID，格式 `^[a-f0-9-]{36}$` |
 
 始终返回 `job_id`、`state`、`progress`（0–1）、`error`（无错误时为 `null`，否则为 `{"code", "message", "retryable"}`）。
+
+每次查询还返回 `media_available`（能否从原片取新画面）和 `media_expires_at`（Unix 秒，原片不可用时为 `null`）。`READY` 表示已有可读索引。轮询不延长原片寿命。
 
 `state` 为 `READY` 时额外返回：
 
@@ -287,7 +295,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 - `next_cursor` 不为 `null` 时，**保持区间不变**，把它作为 `cursor` 继续调用。
 - 没有返回任何段时，`reason` 为 `NO_AUDIO`（没有音轨）或 `NO_TEXT`（有音轨但该区间没有文字）。
-- 任务未 `READY` 时返回 `NOT_READY`。
+- 任务未 `READY` 时返回 `NOT_READY`。原片过期后仍可读文字，读取不会延长原片寿命。
 
 ### 7.5 get_frames
 
@@ -300,6 +308,8 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `resolution` | 整数 160–1920 | `960` | 图片最大宽度（像素） |
 
 `timestamps` 与 `range` **必须且只能提供一个**。返回内容是交替排列的文本和 JPEG 图片：每张图片前的一段文本是 `{"requested_sec": ..., "actual_sec": ...}`，分别是请求时间和实际取到的帧时间。指定时间取帧失败时，会退到该时间前 0.25 秒再试一次。
+
+按请求秒数和 `resolution` 精确匹配缓存，区间模式使用计算出的中点。只有从原片成功取出新帧才会刷新原片期限。过期后仍可读取已缓存的画面。一次请求中只要有一帧缺失，整个调用返回 `MEDIA_EXPIRED`，不会自动重新获取原片。
 
 ### 7.6 cancel_job
 
@@ -348,7 +358,8 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 - **诊断信息脱敏。** 扩展上报的 `DIAG` 只包含域名、路径前缀、播放器状态和错误码，写入 `%USERPROFILE%\.yueying-bridge\logs\bridge-diag.jsonl`，不通过 MCP 工具返回。
 - **下载目录**：扩展把文件保存到 `<下载目录>\agent-video-bridge\<job_id>\`。Python 侧接管后移入工作区；跨盘复制时会删除源文件，并在目录为空时删除该任务目录。
 - **工作区**：任务位于 `<工作区>\jobs\<job_id>\`。失败或取消时，`clean()` 删除已知产物，包括 `stream.ts`、`stream.mp4`、`source.part.mp4` 以及索引目录中的 `audio.wav` 等中间文件。
-- **缓存回收**：任务结束超过 `ttl`，或总容量加预留超过 `capacity` 时，按最近使用时间回收已结束且没有正在读取的任务。
+- **原片回收**：只清理浏览器任务目录内的受管原片，默认 30 分钟。到期即停止提供新帧，在下一次清理时删除文件。工作线程空闲时每 60 秒检查一次，服务关闭期间到期的文件在下次启动时检查。用户自行提供的本地文件不参与。
+- **结果回收**：索引、逐字稿、时间轴和按需缓存的 JPEG 默认自最近一次访问起保留 7 天。总容量加预留超过 `capacity` 时可提前按最近使用时间回收。清理跳过处理中和正在读取的任务。
 - **任务页**：任务结束时，扩展关闭仍由它持有的后台静音任务页，并移除临时 DNR 规则和离屏文档。若用户激活、导航或关闭了任务页，任务以 `TAB_RELEASED` 结束，该页面不会被扩展关闭。
 - **重启恢复**：扩展启动时如果发现上次遗留的任务记录，会清理规则、离屏文档和下载记录，但不会删除文件或关闭页面；无法确认归属的残留需要人工核对。
 
@@ -385,6 +396,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `UNSUPPORTED_STREAM_TYPE` | 加密、DRM、直播或复杂 HLS 清单 | 当前不支持 |
 | `INDEX_FAILED` | 本地模型或设备问题 | 检查 Vulkan whisper-cli、模型和 `YUEYING_DEVICE` |
 | `INTERRUPTED_BROWSER_CLOSED` | 浏览器或 Native Host 连接中断 | 重新打开 Edge 后重新提交 |
+| `MEDIA_EXPIRED` | 原片已过期或缺失，缓存中没有所需画面 | 可继续读取文字和已有画面。确认授权后可用 `refresh_media: true` 重新提交页面 |
 | `JOB_EXPIRED` | 任务不存在，或已被 TTL / 容量回收 | 重新提交 |
 | `NOT_READY` | 任务尚未 `READY` 就读取转写或取帧 | 继续轮询 |
 | 修复已同步但仍复现旧问题 | Edge 没有刷新扩展，仍在运行旧代码 | 在 `edge://extensions` 点击该扩展的刷新 |
@@ -392,6 +404,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 ## 12. 相关文档
 
+- [04 媒体生命周期](04-media-lifecycle.md) 记录兼容策略和测试结果。
 - [开发与架构文档](development.md)：模块划分、数据流、边界约束、调试与回归。
 - [03 真机适配与验收报告](03-handoff.md)：真机样本、耗时、根因与提交记录。
 - [02 验收和交接](02-handoff.md)：早期隔离 Edge 阶段的交接记录。

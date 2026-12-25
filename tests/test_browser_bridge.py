@@ -9,7 +9,11 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -199,6 +203,7 @@ def test_dual(mgr, tmp_path):
         media.verify([audio], mgr.cfg, None, lambda: None)
     path, info = media.verify([video, audio], mgr.cfg, 24, lambda: None)
     assert info["has_audio"] and path.name == "source.mp4"
+    assert not video.exists() and not audio.exists()
 
 
 @probe
@@ -211,7 +216,7 @@ def test_segmented(mgr, tmp_path, kind):
     path = c.finish(dict(seq=c.seq, parts=len(pieces), bytes=sum(map(len, pieces))))
     assert path.read_bytes() == b"".join(pieces)
     _, info = media.verify([path], mgr.cfg, 24, lambda: None, True)
-    assert info["has_audio"]
+    assert info["has_audio"] and not path.exists()
 
 
 def hls(root, kind):
@@ -270,6 +275,7 @@ def test_pipeline(mgr, tmp_path, kind):
     mgr.link.inbox.put(msg)
     status = wait(mgr, jid)
     assert status["state"] == "READY", status
+    assert not list((mgr.base / jid / "index").glob("audio.wav*"))
     r = call(app, "get_transcript", job_id=jid, start_sec=12, end_sec=16)
     assert not r.is_error and bool(json.loads(r.content[0].text)["segments"]) == (kind != "silent"), r
     ready = time.perf_counter()
@@ -314,8 +320,279 @@ def test_pipe(monkeypatch):
         s.close()
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    now = SimpleNamespace(value=1_800_000_000.0)
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(time=lambda: now.value, monotonic=time.monotonic))
+    return now
+
+
+@pytest.fixture
+def ready(mgr, clock, monkeypatch):
+    """Real queue, intake, persistence and JPEGs, without needing a model or a browser."""
+    def index(j, root):
+        folder = root / "index"
+        folder.mkdir()
+        for name in ("audio.wav", "audio.wav.json", "audio.wav.txt", "audio.wav.srt"):
+            (folder / name).write_bytes(b"temporary")
+        data = dict(source=str(j.source), **j.info, text_source={"kind": "asr"},
+                    segments=[dict(start=0, end=1, text="hello")])
+        path = folder / "manifest.json"
+        path.write_text(json.dumps(data), encoding="utf8")
+        os.utime(path, (clock.value, clock.value))
+
+    monkeypatch.setattr(media, "verify", lambda paths, *_: (paths[0], dict(duration=24, has_audio=True)))
+    monkeypatch.setattr(mgr, "index", index)
+
+    def finish(jid=None, src=VIDEO, url=URL):
+        if jid is None:
+            jid = mgr.watch(url)["job_id"]
+        assert mgr.link.out.get(timeout=3)["type"] == "START"
+        mgr.link.inbox.put(fixture(mgr, jid, src))
+        assert wait(mgr, jid)["state"] == "READY"
+        assert mgr.link.out.get(timeout=3)["type"] == "ACCEPTED"
+        return mgr.tasks[jid]
+
+    return finish
+
+
+def test_media_config(tmp_path, monkeypatch):
+    from yueying.bridge import policy
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(policy, "CONFIG", path)
+    data = dict(downloads=str(tmp_path), workspace=str(tmp_path), extension="a" * 32)
+    path.write_text(json.dumps(data))
+    assert Config.load().ttl == 604800 and Config.load().media_ttl == 1800
+    path.write_text(json.dumps(data | {"media_ttl": 90}))
+    assert Config.load().media_ttl == 90
+    for invalid in (0, -1, True, 1.5):
+        path.write_text(json.dumps(data | {"media_ttl": invalid}))
+        with pytest.raises(Failure, match="SETUP_REQUIRED"):
+            Config.load()
+
+
+def test_media_and_analysis_expiry(mgr, ready, clock, tmp_path):
+    original = tmp_path / "raw.mp4"
+    original.write_bytes(b"local video")
+    j = ready(src=original)
+    root = mgr.base / j.id
+    assert not list((root / "index").glob("audio.wav*"))
+    app = tools.browser_tools(mgr)
+    expiry = clock.value + 1800
+    size = j.size
+    for offset in (1, 600, 1799):
+        clock.value = expiry - 1800 + offset
+        status = json.loads(call(app, "get_job_status", job_id=j.id).content[0].text)
+        assert status["media_available"] is True and status["media_expires_at"] == expiry
+        assert "hello" in str(call(app, "get_transcript", job_id=j.id))
+        assert mgr.watch(URL)["job_id"] == j.id
+    clock.value = expiry
+    status = mgr.status(j.id)
+    assert status["state"] == "READY" and status["excerpt"] == "hello"
+    assert status["media_available"] is False and status["media_expires_at"] is None
+    assert not j.source.exists() and j.size == mgr._size(j) == size - len(b"local video")
+    assert "hello" in str(call(app, "get_transcript", job_id=j.id))
+    clock.value += 604799
+    mgr.sweep()
+    assert (root / "index/manifest.json").exists()
+    clock.value += 1
+    with pytest.raises(Failure, match="JOB_EXPIRED"):
+        mgr.status(j.id)
+    assert not root.exists() and original.read_bytes() == b"local video"
+
+
+def test_frame_cache_restart_and_expiry(mgr, ready, clock, monkeypatch):
+    j = ready()
+    size = j.size
+    clock.value += 1000
+    app = tools.browser_tools(mgr)
+    extract = tools.frames.extract_one
+    calls = []
+
+    def fallback(video, t, *args, **kwargs):
+        calls.append(t)
+        return t != 1 and extract(video, t, *args, **kwargs)
+
+    monkeypatch.setattr(tools.frames, "extract_one", fallback)
+    args = dict(job_id=j.id, timestamps=[1], resolution=320)
+    first = call(app, "get_frames", **args)
+    assert not first.is_error and calls == [1, .75]
+    meta = json.loads(first.content[0].text)
+    assert meta["requested_sec"] == 1 and meta["actual_sec"] < 1
+    assert list(j.frames.values()) == [meta | {"resolution": 320}]
+    assert j.size == mgr._size(j) > size
+    expiry = clock.value + 1800
+    clock.value += 1000
+    repeat = call(app, "get_frames", job_id=j.id, range=dict(start_sec=0, end_sec=2),
+                  resolution=320, max_frames=1)
+    assert repeat.content == first.content and calls == [1, .75]
+    assert mgr.status(j.id)["media_expires_at"] == expiry
+    mgr.shutdown()
+    restored = jobs.Manager(mgr.cfg, Fake())
+    try:
+        assert restored.status(j.id)["media_expires_at"] == expiry
+        clock.value = expiry
+        restored.sweep()
+        assert not j.source.exists()
+    finally:
+        restored.shutdown()
+    restored = jobs.Manager(mgr.cfg, Fake())
+    try:
+        restored.link.online.clear()
+        app = tools.browser_tools(restored)
+        assert restored.status(j.id)["state"] == "READY"
+        assert "hello" in str(call(app, "get_transcript", job_id=j.id))
+        assert call(app, "get_frames", **args).content == first.content
+        for change in (dict(timestamps=[1, 2]), dict(resolution=640)):
+            failure = call(app, "get_frames", **(args | change))
+            assert failure.is_error and json.loads(failure.content[0].text)["error"]["code"] == "MEDIA_EXPIRED"
+        assert calls == [1, .75] and restored.link.out.empty()
+        clock.value += 604800
+        restored.sweep()
+        assert not (mgr.base / j.id).exists()
+    finally:
+        restored.shutdown()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_legacy_ready(mgr, ready, clock, missing):
+    j = ready()
+    mgr.shutdown()
+    path = mgr.base / j.id / "ready.json"
+    old = json.loads(path.read_text(encoding="utf8"))
+    old["key"] = "mux:player"
+    path.write_text(json.dumps({k: old[k] for k in ("name", "info", "key", "cid", "title")}))
+    expiry = clock.value + 1800
+    clock.value += 1700
+    os.utime(path, (clock.value, clock.value))
+    if missing:
+        j.source.unlink()
+    restored = jobs.Manager(mgr.cfg, Fake())
+    try:
+        assert restored.watch("https://hlsjs.video-dev.org/demo/")["job_id"] == j.id
+        assert restored.status(j.id)["media_expires_at"] == (None if missing else expiry)
+        clock.value = expiry
+        assert restored.status(j.id)["state"] == "READY"
+        assert not j.source.exists()
+    finally:
+        restored.shutdown()
+
+
+def test_concurrent_frame_read_across_deadline(mgr, ready, clock, monkeypatch):
+    j = ready()
+    started, release = threading.Event(), threading.Event()
+    extract = tools.frames.extract_one
+    calls = []
+
+    def blocked(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        assert release.wait(5)
+        return extract(*args, **kwargs)
+
+    def picture():
+        with mgr.read(j.id):
+            return tools.pictures(mgr, j, [1], None, 1, 320)
+
+    monkeypatch.setattr(tools.frames, "extract_one", blocked)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(picture)
+        assert started.wait(5)
+        clock.value += 1800
+        second = pool.submit(picture)
+        mgr.sweep()
+        assert j.source.exists()
+        release.set()
+        assert first.result()[0] == second.result()[0]
+    assert len(calls) == 1 and mgr.status(j.id)["media_expires_at"] == clock.value + 1800
+    assert j.size == mgr._size(j)
+
+
+def test_frame_quota_and_reader_protection(mgr, ready, clock):
+    mgr.cfg = replace(mgr.cfg, media_ttl=10)
+    j = ready()
+    mgr.cfg = replace(mgr.cfg, capacity=j.size)
+    result = call(tools.browser_tools(mgr), "get_frames", job_id=j.id, timestamps=[1])
+    assert result.is_error and "QUOTA_EXCEEDED" in str(result)
+    assert not j.frames and not list(j.source.parent.glob("*.jpg")) and mgr._size(j) == j.size
+    with mgr.read(j.id):
+        clock.value += 10
+        mgr.sweep()
+        assert j.source.exists()
+    mgr.sweep(1)
+    assert not j.source.exists() and j.id in mgr.tasks and j.size == mgr._size(j)
+
+
+@pytest.mark.parametrize("url", [URL, "https://v.douyin.com/Abc/"])
+def test_refresh_media(mgr, ready, clock, url):
+    j = ready(url=url)
+    app = tools.browser_tools(mgr)
+    assert mgr.watch(url, refresh_media=True)["job_id"] == j.id
+    clock.value += 1800
+    mgr.link.online.clear()
+    assert mgr.watch(url)["job_id"] == j.id
+    assert "BRIDGE_OFFLINE" in str(call(app, "watch_video", url=url, refresh_media=True))
+    mgr.link.online.set()
+    assert call(app, "watch_video", url=url, refresh_media="true").is_error
+    res = call(app, "watch_video", url=url, refresh_media=True)
+    new = json.loads(res.content[0].text)["job_id"]
+    assert new != j.id and mgr.watch(url, refresh_media=True)["job_id"] == new
+    assert mgr.watch(url)["job_id"] == j.id
+    ready(new)
+    assert mgr.watch(url)["job_id"] == new
+    assert mgr.status(j.id)["excerpt"] == "hello"
+    mgr.shutdown()
+    restored = jobs.Manager(mgr.cfg, Fake())
+    try:
+        assert restored.watch(url)["job_id"] == new
+    finally:
+        restored.shutdown()
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_interrupted_index_cleanup(mgr, ready, monkeypatch, cancel):
+    def interrupt(j, root):
+        folder = root / "index"
+        folder.mkdir()
+        for name in ("audio.wav", "audio.wav.json", "manifest.json.tmp", ".job.tmp"):
+            (folder / name).write_bytes(b"partial")
+        if cancel:
+            mgr.cancel(j.id)
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(mgr, "index", interrupt)
+    jid = mgr.watch(URL)["job_id"]
+    mgr.link.inbox.put(fixture(mgr, jid, VIDEO))
+    assert wait(mgr, jid)["state"] == ("CANCELED" if cancel else "FAILED")
+    assert not (mgr.base / jid).exists()
+
+
+def test_crash_cleanup_only_owned_files(mgr, ready):
+    j = ready()
+    mgr.shutdown()
+    root = j.source.parent
+    orphan = root / "frame-320-0000000000000000.jpg"
+    for path in (orphan, root / "ready.tmp", root / "index/audio.wav"):
+        path.write_bytes(b"partial")
+    crashed = mgr.base / str(uuid.uuid4())
+    (crashed / "index").mkdir(parents=True)
+    (crashed / ".yueying").write_text(crashed.name)
+    for name in ("raw.webm", "video.m4s", "source.part.mp4", "stream.ts", "index/audio.wav", "ready.tmp"):
+        (crashed / name).write_bytes(b"partial")
+    unowned = mgr.base / str(uuid.uuid4())
+    unowned.mkdir()
+    local = unowned / "raw.mp4"
+    local.write_bytes(b"mine")
+    restored = jobs.Manager(mgr.cfg, Fake())
+    try:
+        assert restored.status(j.id)["state"] == "READY" and not orphan.exists()
+        assert not (root / "ready.tmp").exists() and not (root / "index/audio.wav").exists()
+        assert not crashed.exists() and local.read_bytes() == b"mine"
+    finally:
+        restored.shutdown()
+
+
 def test_bili_stale_cid_eviction(mgr):
-    import uuid
     from yueying.bridge.jobs import Task
     url = "https://www.bilibili.com/video/BV1234567890/?p=2"
     cid_state = {"cid": "45"}

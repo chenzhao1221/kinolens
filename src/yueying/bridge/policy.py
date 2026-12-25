@@ -27,6 +27,7 @@ MESSAGES = {
     "TAB_RELEASED": "任务页已被接管或导航离开。",
     "NETWORK_TEMPORARY": "网络传输中断。",
     "DOWNLOAD_FAILED": "下载失败，请检查静默保存设置、跳转和站点权限。",
+    "MEDIA_EXPIRED": "原片已过期，仍可读取文字和已缓存画面。如需新画面，请确认有权处理后调用 watch_video(refresh_media=true)。",
     "JOB_EXPIRED": "任务不存在或已过期，请重新提交。",
     "NOT_READY": "任务尚未就绪。",
     "INVALID_ARGUMENT": "请核对参数名称、类型、时间范围和数量。",
@@ -65,6 +66,7 @@ class Config:
     ttl: int = 7 * 86400
     chunk: int = 256 * 1024
     ffprobe: str = "ffprobe"
+    media_ttl: int = 1800
 
     @classmethod
     def load(cls):
@@ -76,7 +78,7 @@ class Config:
                 obj[key] = p
             c = cls(**obj)
             require(re.fullmatch("[a-p]{32}", c.extension) and c.chunk in (262144, 524288))
-            require(all(type(i) is int and i > 0 for i in (c.ttl, c.limit, c.capacity)))
+            require(all(type(i) is int and i > 0 for i in (c.ttl, c.media_ttl, c.limit, c.capacity)))
             return c
         except Exception:
             raise Failure("SETUP_REQUIRED") from None
