@@ -43,10 +43,10 @@ def test_browser_parameter_defaults_to_edge_and_maps_both_registries():
 def test_uninstall_is_scoped_to_selected_browser_and_preserves_other_registration():
     text = script_text()
     uninstall = text.split("if ($Action -eq 'Uninstall') {", 1)[1].split("\n}", 1)[0]
-    assert "(Get-BridgeRegistration $key) -eq $manifest" in uninstall
+    assert "$registeredManifest -in @($manifest,$legacyManifest)" in uninstall
     assert "Remove-Item -LiteralPath $key" in uninstall
     # Shared manifest survives while the other browser still registers it.
-    assert "(Get-BridgeRegistration $otherKey) -ne $manifest" in uninstall
+    assert "(Get-BridgeRegistration $otherKey) -ne $registeredManifest" in uninstall
     assert EDGE_KEY not in uninstall and CHROME_KEY not in uninstall
 
 
@@ -81,15 +81,50 @@ def test_powershell_rejects_unknown_browser_before_doing_anything():
     assert "Edge" in out and "Chrome" in out
 
 
-@pytest.mark.skipif(not _powershell(), reason="requires Windows PowerShell or pwsh")
-def test_chrome_install_missing_arguments_fails_before_registry_write():
-    p = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-File", str(SCRIPT), "Install", "-Browser", "Chrome"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-    assert p.returncode != 0
-    out = p.stdout + p.stderr
-    assert "Supply -ExtensionId from Chrome" in out
-    assert "from Edge" not in out
+@pytest.mark.skipif(os.name != "nt", reason="Windows installer")
+def test_both_installers_detect_defaults_without_registry(tmp_path):
+    import base64
+    import hashlib
+    import json
+
+    # Substitute only the two registry targets and their writes. Exercise the real
+    # PowerShell discovery, staging, native manifests and Python config commands.
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    shutil.copytree(REPO / "extension", tmp_path / "extension")
+    script = scripts / "Bridge.ps1"
+    content = script_text().replace(EDGE_KEY, "unused-edge").replace(CHROME_KEY, "unused-chrome")
+    assert "HKCU:\\Software\\Microsoft\\Edge" not in content and "HKCU:\\Software\\Google" not in content
+    content = content.replace("New-Item -Path $key -Force | Out-Null", "").replace(
+        "Set-Item -LiteralPath $key -Value $manifest", "Write-Host $manifest")
+    script.write_text(content, encoding="utf-8-sig")
+    env = dict(os.environ, USERPROFILE=str(tmp_path), LOCALAPPDATA=str(tmp_path),
+               VIRTUAL_ENV=sys.prefix, PYTHONUTF8="1")
+    root = tmp_path / ".yueying-bridge"
+    key = json.loads((REPO / "extension/manifest.json").read_text(encoding="utf8"))["key"]
+    digest = hashlib.sha256(base64.b64decode(key)).hexdigest()[:32]
+    expected = "".join(chr(97 + int(c, 16)) for c in digest)
+    for browser, product in (("Edge", "Microsoft/Edge"), ("Chrome", "Google/Chrome")):
+        folder = tmp_path / product / "User Data"
+        profile = folder / "Profile 2"
+        profile.mkdir(parents=True)
+        (folder / "Local State").write_text('{"profile":{"last_used":"Profile 2"}}')
+        downloads = tmp_path / ("下载 " + browser)
+        downloads.mkdir()
+        (profile / "Preferences").write_text(json.dumps({"download":{"default_directory":str(downloads)}}))
+        for action in ("Prepare", "Install"):
+            subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-File", str(script), action, "-Browser", browser], check=True, env=env,
+                           cwd=tmp_path, timeout=30)
+    for path, browser, exe in ((root, "Edge", "yueying-host.exe"),
+                               (root / "chrome", "Chrome", "yueying-host-chrome.exe")):
+        config = json.loads((path / "config.json").read_text(encoding="utf8"))
+        assert config["extension"] == expected
+        assert Path(config["downloads"]) == tmp_path / ("下载 " + browser)
+        assert Path(config["workspace"]) == path / "cache"
+        host = json.loads((path / "com.yueying.bridge.json").read_text(encoding="utf8"))
+        assert Path(host["path"]).name == exe
+        assert host["allowed_origins"] == [f"chrome-extension://{expected}/"]
 
 
 ASR_PROMPT = "ASR backend (whisper-cli/GGML or faster-whisper)"
@@ -124,7 +159,7 @@ def test_asr_readiness_accepts_vulkan_or_faster_whisper(tmp_path, vulkan_ready, 
     )
     if faster_whisper_installed:
         (stub / "faster_whisper.py").write_text("", encoding="utf-8")
-    env = dict(os.environ, PYTHONPATH=str(stub), STUB_VULKAN_READY=vulkan_ready)
+    env = dict(os.environ, YUEYING_DEVICE="auto", PYTHONPATH=str(stub), STUB_VULKAN_READY=vulkan_ready)
     p = subprocess.run(
         # -S isolates from site-packages so only the stub faster_whisper (if any) is visible.
         [sys.executable, "-S", "-c", _asr_check_code()],

@@ -1,4 +1,4 @@
-"""Local-only intake, HLS receiver and bounded ffprobe/FFmpeg validation."""
+"""Local-only intake, HLS receiver and bounded PyAV/FFmpeg validation."""
 import base64
 import contextlib
 import hashlib
@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -154,10 +155,11 @@ def aligned(v, a):
     require(abs(v[0] - a[0]) <= .5 and abs(sum(v) - sum(a)) <= .75)
 
 
-def probe(path, cfg, check, role="final"):
+def probe(path, check, role="final"):
     signature(path)
-    data = json.loads(run([cfg.ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json",
-                           *local(path)], path.parent, check))
+    # Isolate native demuxing just like FFmpeg. Keep cancellation and timeouts.
+    data = json.loads(run([sys.executable, "-I", str(Path(__file__).with_name("_probe.py")),
+                           FORMATS[path.suffix], str(path)], path.parent, check))
     fmt = data["format"]
     duration = float(fmt["duration"])
     require(math.isfinite(duration) and duration > 0)
@@ -192,7 +194,7 @@ def verify(inputs, cfg, expected, check, remux=False):
     root = path.parent
     dual = len(inputs) == 2
     if dual:
-        aligned(probe(path, cfg, check, "video"), probe(inputs[1], cfg, check, "audio"))
+        aligned(probe(path, check, "video"), probe(inputs[1], check, "audio"))
     if dual or remux:
         for p in inputs:
             signature(p)
@@ -203,7 +205,7 @@ def verify(inputs, cfg, expected, check, remux=False):
         run([*cmd, *args, "-map", "0:v:0", "-map", "1:a:0" if dual else "0:a:0?",
              "-c", "copy", "-n", str(out)], root, check, 600)
         path = out
-    info = probe(path, cfg, check)
+    info = probe(path, check)
     require(not dual or info["has_audio"])
     duration = info["duration"]
     if expected is not None:

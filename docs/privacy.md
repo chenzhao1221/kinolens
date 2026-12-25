@@ -1,6 +1,6 @@
 # yueying privacy policy
 
-_Last updated: 2026-09-09. Applies to the `yueying` Python package (CLI, MCP server and agent skill), version 0.2.0 and later._
+This policy describes the local CLI, MCP server and optional Windows browser bridge.
 
 ## Summary
 
@@ -10,23 +10,24 @@ no account.
 
 ## What runs where
 
-All processing (reading the media file, subtitle parsing, speech recognition with faster-whisper,
+All processing (reading the media file, subtitle parsing, speech recognition with faster-whisper or whisper.cpp,
 scene detection and keyframe extraction with ffmpeg, contact-sheet rendering) happens on your
 computer. Results are plain files in a folder you control.
 
 ## Network connections
 
-yueying opens network connections in exactly two situations:
+The following features can use the network:
 
 1. **The video site you name.** When you pass a URL, yt-dlp fetches that video (at most 720p) and
-   its subtitles from the site hosting it. Only the URL you provide is contacted. yueying is meant
+   its subtitles from the site hosting it. The site may use redirects and content delivery networks. yueying is meant
    for videos you are entitled to process; downloaded files are deleted after processing unless you
    opt in with `YUEYING_KEEP_SOURCE=1` or `--keep`.
 2. **Hugging Face (model download).** The first time speech recognition runs, a Whisper model is
    downloaded once from huggingface.co (or the mirror you set in `HF_ENDPOINT`) into the standard
    Hugging Face cache. After that, recognition is fully offline.
 
-Local files never leave your machine.
+3. **Optional Vulkan setup.** The Windows binary installer downloads the runtime from the yueying-vulkan GitHub release. GGML models are cached separately from faster-whisper.
+4. **Optional browser bridge.** The extension opens the selected page in your browser session and accesses supported media hosts. The bridge does not pass browser cookies to the MCP client. Installation checks local browser settings for the download folder unless you specify it manually.
 
 ## Browser cookies
 
@@ -37,11 +38,13 @@ anywhere except to the video site itself.
 
 ## What is stored, and for how long
 
-Outputs (`report.md`, `transcript.txt`, `transcript.srt`, `manifest.json`, `grid_*.jpg`,
+Full-mode MCP outputs (`report.md`, `transcript.txt`, `transcript.srt`, `manifest.json`, `grid_*.jpg`,
 `frames/*.jpg`) are written under `~/yueying_out` by default (`YUEYING_OUT_DIR` or `output_dir`
 to change). They stay there until you delete the folder; yueying never deletes results on its own
 except the single entry you ask to redo with `refresh=true`. `manifest.json` records the source
 path or canonical URL, the title and uploader reported by the site, timestamps and the options used.
+
+Lean mode writes a manifest with the transcript and timestamps. The Windows bridge keeps original media for 30 minutes and results for 30 days by default, subject to capacity and access. Configuration and diagnostic logs under `~/.yueying-bridge` can include local paths, page identifiers and site details. Uninstalling the bridge leaves these files in place.
 
 ## Where the transcript and frames go
 
@@ -59,7 +62,3 @@ yueying is a developer tool and is not directed at children.
 
 Changes to this policy are recorded in the project's [CHANGELOG](../CHANGELOG.md) and in the git
 history of this file.
-
-## Contact
-
-Questions or concerns: open an issue at <https://github.com/vsh5dvsch7-png/yueying/issues>.

@@ -2,9 +2,12 @@
   "mcpServers": {
     "yueying": {
       "type": "stdio",
-      "command": "uvx",
-      "args": ["yueying", "mcp"],
-      "env": { "PYTHONUTF8": "1" },
+      "command": "yueying-mcp",
+      "args": [],
+      "env": {
+        "PYTHONUTF8": "1",
+        "YUEYING_DEVICE": "auto"
+      },
       "timeout": 1800000
     }
   }

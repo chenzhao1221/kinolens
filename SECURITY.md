@@ -1,21 +1,9 @@
 # Security policy
 
-## Supported versions
+## Reporting a problem
 
-| Version | Supported |
-|---|---|
-| 0.2.x | yes |
-| < 0.2 | no — please upgrade |
-
-## Reporting a vulnerability
-
-Please report security issues privately through GitHub's private vulnerability reporting on
-<https://github.com/vsh5dvsch7-png/yueying/security/advisories/new>. If that form is unavailable,
-open an issue at <https://github.com/vsh5dvsch7-png/yueying/issues> with the title
-"security" and no exploit details; we will move the conversation to a private channel.
-
-You can expect an acknowledgement within 7 days and a fix or mitigation plan within 30 days for
-confirmed issues. Fixed versions are announced in [CHANGELOG.md](CHANGELOG.md).
+Contact the maintainer of the copy you received privately. Remove personal
+paths, page identifiers, credentials and signed URLs from diagnostic logs.
 
 ## Scope and threat model
 
@@ -24,10 +12,9 @@ yueying runs entirely on your machine. Things worth knowing when you assess it:
 - **Local subprocesses.** The MCP server never processes media itself; it spawns
   `python -m yueying.cli` as a child, which in turn runs the bundled ffmpeg (imageio-ffmpeg) and
   yt-dlp. Untrusted media files and URLs are parsed by those tools; keep them updated
-  (`pip install -U yueying yt-dlp` or `uv cache clean yueying`).
-- **Network.** Only two destinations: the video site of the URL you pass (via yt-dlp) and
-  Hugging Face (or `HF_ENDPOINT`) to download a Whisper model once. No telemetry, no update
-  checks, no crash reporting.
+  (from the source folder, run `python -m pip install --upgrade . yt-dlp`).
+- **Network.** Video sites and their media hosts, model downloads and optional
+  Vulkan runtime downloads are described in [the privacy guide](docs/privacy.md).
 - **Browser cookies.** `cookies_from_browser` / `--cookies-from-browser` reads your browser's
   cookie store through yt-dlp so sites like Bilibili serve HD or member-only videos. Cookies are
   used for that download only and are never written to the output folder.

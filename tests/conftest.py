@@ -33,9 +33,13 @@ def TEST_MP4() -> Path:
 
 
 @pytest.fixture
-def TEST_ZH() -> Path:
-    """24 s Chinese TTS clip, 1280x720, no subtitles."""
-    return _need(MEDIA / "test_zh.mp4")
+def TEST_ZH(tmp_path) -> Path:
+    """Use the committed lower-resolution clip for audio and batch tests if needed."""
+    original = MEDIA / "test_zh.mp4"
+    if original.exists():
+        return original
+    import shutil
+    return shutil.copyfile(_need(MEDIA / "test_zh_small.mp4"), tmp_path / original.name)
 
 
 @pytest.fixture
@@ -75,6 +79,7 @@ def ref_demo(REF_DEMO) -> Path:
 @pytest.fixture(autouse=True)
 def out_root(tmp_path, monkeypatch) -> Path:
     """Every test gets its own YUEYING_OUT_DIR so nothing touches ~/yueying_out."""
+    monkeypatch.delenv("YUEYING_BRIDGE_BROWSER", raising=False)
     root = tmp_path / "yueying_out"
     monkeypatch.setenv("YUEYING_OUT_DIR", str(root))
     monkeypatch.setenv("PYTHONUTF8", "1")

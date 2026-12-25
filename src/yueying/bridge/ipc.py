@@ -4,7 +4,7 @@ import queue
 import struct
 import threading
 
-from .policy import Failure, require
+from .policy import Failure, require, browser
 
 MAX_MESSAGE = 900_000
 
@@ -41,7 +41,7 @@ def identity():
 
 def address():
     import win32security as sec
-    return r"\\.\pipe\com.yueying.bridge." + sec.ConvertSidToStringSid(identity())
+    return r"\\.\pipe\com.yueying.bridge." + sec.ConvertSidToStringSid(identity()) + (".chrome" if browser() == "Chrome" else "")
 
 
 def listen():

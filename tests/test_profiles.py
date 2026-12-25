@@ -358,9 +358,9 @@ def test_cli_local_only_rejects_urls_and_ignores_cookies(tmp_path, monkeypatch, 
 
 def test_download_backend_missing_only_affects_url_operations(tmp_path, monkeypatch, TEST_MP4, capsys):
     monkeypatch.setitem(sys.modules, "yt_dlp", None)
-    with pytest.raises(RuntimeError, match="可选组 download"):
+    with pytest.raises(RuntimeError, match="pip install yt-dlp"):
         download.download("https://example.com/v", str(tmp_path / "dl"))
-    with pytest.raises(RuntimeError, match="可选组 download"):
+    with pytest.raises(RuntimeError, match="pip install yt-dlp"):
         download.list_entries("https://example.com/v")
     # local processing still works without the download backend
     rc = cli.main([str(TEST_MP4), "--no-asr", "--out", str(tmp_path / "out")])

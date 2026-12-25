@@ -2,7 +2,7 @@
 
 Device dispatch:
   * "vulkan": explicit Vulkan backend only; failures raise with an actionable reason.
-  * "cuda" / "cpu": explicit original faster-whisper backend (optional extra ``asr``).
+  * "cuda" / "cpu": explicit original faster-whisper backend.
   * "auto": prefers Vulkan when whisper-cli is available (AMD/Windows environment);
     if Vulkan fails it tries the original backend if installed, and records the
     device that actually ran.
@@ -72,11 +72,7 @@ def pick_device(device: str):
 
 def _require_faster_whisper() -> None:
     if not _faster_whisper_available():
-        raise RuntimeError(
-            "faster-whisper 未安装（可选依赖组 asr，精简安装默认不包含）。"
-            "请安装：pip install -e \".[asr]\"（或 pip install \"yueying[asr]\"），"
-            "或改用 --device vulkan / auto 走本地 whisper-cli + GGML。"
-        )
+        raise RuntimeError("faster-whisper 未安装，请在当前 Python 环境运行 python -m pip install faster-whisper。")
 
 
 def _load(model_name: str, device: str, compute_type: str, log):
@@ -138,7 +134,7 @@ def _transcribe_original(wav: str, model_name: str, device: str, language, durat
             if not allow_fallback:
                 raise RuntimeError(
                     f"设备 cuda 不可用（{type(e).__name__}: {str(e)[:200]}）。"
-                    "请检查 CUDA 依赖（--extra cuda）或改用 --device cpu。"
+                    "请检查 CUDA 依赖（源码目录运行 python -m pip install \".[cuda]\"）或改用 --device cpu。"
                 ) from e
             log(f"  GPU 不可用（{type(e).__name__}: {str(e)[:150]}），退回 CPU")
             dev, ct = "cpu", "int8"
@@ -183,7 +179,7 @@ def transcribe(wav: str, model_name: str, device: str, language, duration: float
             raise RuntimeError(
                 f"设备 vulkan 转写失败：{type(e).__name__}: {msg}\n"
                 "  请检查 whisper-cli 与本地 GGML 模型是否就绪（python -c \"from yueying.vulkan import paths; print(paths.describe_layout())\"），"
-                "或改用 --device cpu/auto（cpu 需要安装可选组 asr）。"
+                "或改用 --device cpu/auto。"
             ) from e
 
     if req == "auto" and _vulkan_runtime_ready():
@@ -196,16 +192,9 @@ def transcribe(wav: str, model_name: str, device: str, language, duration: float
     if req not in ("auto", "cpu", "cuda"):
         raise ValueError(f"未知设备：{device!r}（可用：auto, vulkan, cuda, cpu）")
 
-    if not _faster_whisper_available():
-        if req == "auto":
-            raise RuntimeError(
-                "没有可用的语音识别后端：Vulkan 不可用或未就绪，且 faster-whisper 未安装。"
-                "请配置本地 whisper-cli + GGML 模型（--device vulkan/auto），或安装可选组 asr：pip install -e \".[asr]\"。"
-            )
-        raise RuntimeError(
-            f"设备 {req} 需要 faster-whisper（可选依赖组 asr），当前精简安装未包含。"
-            "请安装：pip install -e \".[asr]\"，或改用 --device vulkan / auto。"
-        )
+    if req == "auto" and not _faster_whisper_available():
+        raise RuntimeError("没有可用的语音识别后端，请运行 python -m pip install faster-whisper 或配置本机 Vulkan。")
+    _require_faster_whisper()
     return _transcribe_original(wav, model_name, req, language, duration, log, allow_fallback=(req == "auto"))
 
 

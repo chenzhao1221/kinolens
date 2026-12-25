@@ -27,7 +27,7 @@ description: 用阅影分析本地视频、音频和授权视频页面，回答�
 - `offer` 记录已提示，`setup` 才确认完成。用户暂不回复，沿用现有值，日常不再问。首次答复“全部默认”运行 `yueying config setup`。有自定义项时一次传给 `setup`。全新安装未提的字段用默认值，升级保留已有值。
 - 日常分析前和查看偏好时用 `yueying config show`。日常修改用 `yueying config set`，只传明确要改的项。仅在明确要求恢复所有偏好时运行 `yueying config reset`。单项恢复用 set 传对应默认值。一次性分析请求不更改长期偏好。
 - setup 和 set 可组合 `--understanding auto|local|native`、`--workspace <本地绝对目录>`、`--media-ttl 1800`、`--ttl 2592000`（均为正整数秒）、`--capacity-gib 20`、`--allow-media-export true|false`、`--cloud-video-policy ask_first|always|ask_each|never`。例，“以后优先本地，结果留十天，别把整片发到云端”对应 `yueying config set --understanding local --ttl 864000 --cloud-video-policy never`。
-- 成功后按返回数据说明最终值及 `restart_browser_mcp`。若为真，运行中的浏览器 MCP 需重启才能完整生效。偏好立即供 Skill 决策。失败就说明未保存。浏览器工作区、Edge 下载目录 `downloads`、普通 MCP 输出 `local_output`、模型目录相互独立。改工作区不会迁移或删除旧数据，旧目录内容不再自动回收。路径含糊时先确认指哪个目录。
+- 成功后按返回数据说明最终值及 `restart_browser_mcp`。若为真，运行中的浏览器 MCP 需重启才能完整生效。偏好立即供 Skill 决策。失败就说明未保存。浏览器工作区、浏览器下载目录 `downloads`、普通 MCP 输出 `local_output`、模型目录相互独立。改工作区不会迁移或删除旧数据，旧目录内容不再自动回收。路径含糊时先确认指哪个目录。
 
 ## 选择理解方式
 
@@ -42,7 +42,7 @@ description: 用阅影分析本地视频、音频和授权视频页面，回答�
 
 ### 浏览器模式
 
-Edge 只需阅影扩展。更新时执行 Bridge.ps1 Prepare 并刷新原扩展，保留已有配置与缓存。
+Windows 上 Edge 和 Chrome 各自加载阅影扩展。配置、检查和启动 MCP 时选择同一个浏览器（默认 Edge，Chrome 设置 YUEYING_BRIDGE_BROWSER=Chrome）。更新时执行 yueying-bridge Prepare 并刷新原扩展，保留已有配置与缓存。
 
 识别 `watch_video(url)` 和 `get_job_status`。仅接收白名单 HTTPS 视频页面，不传本地文件、直链、凭证、请求头。使用同一服务器的工具。
 
@@ -59,4 +59,4 @@ Edge 只需阅影扩展。更新时执行 Bridge.ps1 Prepare 并刷新原扩展�
 1. `watch_video(video=绝对路径,mode="lean",wait_seconds=45)` 返回文本。RUNNING 用相同 video 和选项继续等待，DONE 从首行取 video_id，ERROR 说明原因。`refresh=true` 会丢弃已有结果，未经请求不使用。
 2. `get_transcript(video=video_id,start="0",end="01:00")` 和 `search_transcript(video=video_id,query="关键词")` 返回文本。`list_videos(limit=20)` 列出已有结果。
 3. 默认 lean 没有九宫格。单点用 `get_frame_at(video=video_id,time="03:15")`，检查说明是否为最近缓存帧。需要预生成画面可用 mode="full" 或 "frames"，再用 `get_frames(video=video_id,kind="grids",start=1,count=2)` 看九宫格或 kind="frames" 看单帧。mode="transcript" 只处理文字。
-4. 无 MCP 时可对本地文件运行 `yueying "<路径>" --out "<独立输出目录>"`，默认 lean 读 manifest.json。要报告和预生成画面加 `--profile full`，读 report.md 与九宫格。不要声称 CLI 能连接 Edge 桥接。
+4. 无 MCP 时可对本地文件运行 `yueying "<路径>" --out "<独立输出目录>"`，默认 lean 读 manifest.json。要报告和预生成画面加 `--profile full`，读 report.md 与九宫格。不要声称 CLI 能连接浏览器桥接。

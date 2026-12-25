@@ -9,7 +9,7 @@
 > **Agent**　阅影已安装，浏览器桥接检查通过。下面五项可以一次选好。
 >
 > 1. 理解方式默认 **auto 智能选择**。也可以选 **local 本地转写加按需抽帧**，或 **native 优先用宿主原生视频能力**。
-> 2. 工作区在 `C:\Users\chenxiao\.yueying-bridge\cache`，可改到其他本地目录。
+> 2. 工作区在 `%USERPROFILE%\.yueying-bridge\cache`，可改到其他本地目录。
 > 3. 浏览器原片保留 **30 分钟**，分析结果保留 **30 天**，工作区上限 **20 GiB**。
 > 4. 原片导出默认关闭。开启后也只在你明确要求时保存那一份。
 > 5. 默认首次发送完整视频到云端前询问。可以选始终允许、每次询问、始终禁止。发送会把完整视频传给服务商，也可能消耗额度。
@@ -20,7 +20,7 @@
 
 > **用户**　全部默认。
 >
-> **Agent**　已保存。理解方式为 auto，工作区仍在 `C:\Users\chenxiao\.yueying-bridge\cache`。原片 30 分钟、结果 30 天、上限 20 GiB。原片导出关闭，云端首次发送前询问。这次无需重启。
+> **Agent**　已保存。理解方式为 auto，工作区仍在 `%USERPROFILE%\.yueying-bridge\cache`。原片 30 分钟、结果 30 天、上限 20 GiB。原片导出关闭，云端首次发送前询问。这次无需重启。
 
 Agent 执行 `yueying config setup`。测试在临时用户目录执行，下一进程读取到 `setup_complete=true`，后续 `offer` 返回 `ask_user=false`。
 
@@ -28,12 +28,12 @@ Agent 执行 `yueying config setup`。测试在临时用户目录执行，下一
 
 > **用户**　尽量用原生理解，工作区放到 D 盘的“我的 工作区”，结果留十天，最多 8 GiB，完整视频绝不上传。
 >
-> **Agent**　已保存。优先使用可用的本机原生能力，不向云端发送完整视频。宿主不支持时改用本地转写和抽帧。工作区为 `D:\我的 工作区`，结果保留 10 天，上限 8 GiB。原片仍保留 30 分钟，导出仍关闭。已运行的浏览器 MCP 需要重启。旧目录未迁移或删除。
+> **Agent**　已保存。优先使用可用的本机原生能力，不向云端发送完整视频。宿主不支持时改用本地转写和抽帧。工作区为 `$HOME\我的 工作区`，结果保留 10 天，上限 8 GiB。原片仍保留 30 分钟，导出仍关闭。已运行的浏览器 MCP 需要重启。旧目录未迁移或删除。
 
 Agent 将这句话转换成一次调用。自动化测试将示例盘符替换为临时目录，并在独立进程中复读、模拟重装。仅保存普通模式偏好时没有运行中的桥接需要重启。
 
 ~~~powershell
-yueying config setup --understanding native --workspace 'D:\我的 工作区' --ttl 864000 --capacity-gib 8 --cloud-video-policy never
+yueying config setup --understanding native --workspace "$HOME\我的 工作区" --ttl 864000 --capacity-gib 8 --cloud-video-policy never
 ~~~
 
 ## 2. 日常管理
@@ -49,7 +49,7 @@ yueying config setup --understanding native --workspace 'D:\我的 工作区' --
 
 - `show` 只读校验并补全显示默认值。`offer` 只在已经通过安装检查、准备首次完成回复时运行。它写入 `setup_prompted`，不代替用户确认。用户暂不回答时沿用当前值，不反复询问。首次确认用 `setup`，日常修改用 `set`。失败不覆盖原文件。
 - 输出中容量单位为字节，期限为秒。`changed` 列出本次修改，`restart_browser_mcp` 表示本次改动是否要求重启已运行的桥接，不能用来判断某个进程是否已经重启。理解策略和云端授权由 Skill 每次读取。
-- 配置在 `~/.yueying-bridge/config.json`。旧版没写 ttl 时默认 2592000 秒，显式写入 604800 等值则保留。重装保留偏好和首次状态，卸载保留配置。reset 重置这五类偏好，包括工作区和权限，保留下载目录、扩展 ID、ffprobe、分块和单任务限制。
+- Edge 配置在 `~/.yueying-bridge/config.json`，Chrome 在 `~/.yueying-bridge/chrome/config.json`。旧版没写 ttl 时默认 2592000 秒，显式写入 604800 等值则保留。重装保留偏好和首次状态，卸载保留配置。reset 重置这五类偏好，包括工作区和权限，保留下载目录、扩展 ID、分块和单任务限制。
 - 工作区只管理浏览器任务。更改后不会迁移或清理旧目录，旧目录里的临时原片可能继续占用磁盘。Edge 下载目录跟随浏览器实际设置，普通 MCP 输出由 YUEYING_OUT_DIR 决定，模型目录由运行时管理。切换工作区不改变后三项。
 
 ## 3. 哪些由代码保证

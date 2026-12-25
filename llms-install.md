@@ -7,14 +7,14 @@
 下例在 Windows PowerShell 项目根目录运行。已有安装可直接使用对应的 Python。首次安装准备 Python 3.10+ 和虚拟环境。其他系统可以使用普通模式的等价 Python 命令。
 
 ~~~powershell
-python -m venv .venv-lean
-$py = (Resolve-Path .\.venv-lean\Scripts\python.exe).Path
-& $py -m pip install -e ".[bridge]"
+python -m venv .venv
+$py = (Resolve-Path .\.venv\Scripts\python.exe).Path
+& $py -m pip install .
 & $py -m pip check
 & $py -m yueying config show
 ~~~
 
-`[bridge]` 用于 Windows Edge 桥接。普通模式已有可用 Vulkan 运行时和模型时可安装基础包，CPU 转写按需安装 `.[asr]`，普通模式的 URL 下载另需 `.[download]`。仅为需要的能力安装依赖，模型准备可能消耗网络和磁盘。不要改动现有 Vulkan 或模型目录。
+默认安装包含 CPU 转写、URL 下载、FFmpeg、PyAV 和 Windows 桥接。NVIDIA 可安装 `".[cuda]"`，Windows x64 的 Vulkan 可按 [README](README.md) 单独准备。默认设备与模型均为 `auto`。保留已有模型和设备设置。
 
 - Claude Code 可用 `& $py -m yueying --install-skill` 安装到当前用户的 `~/.claude/skills/yueying/SKILL.md`。其他宿主按其支持的技能目录加载 [仓库 Skill](src/yueying/skill/SKILL.md)，指定实际命令路径。确认安装的是本次更新的 Skill。
 - 只接入 MCP 并不会加载 Skill。若宿主无法执行本机命令，明确说明偏好管理尚不可用，不假称已写入配置。Agent 可直接用 `& $py -m yueying config ...` 执行下文命令。
@@ -25,11 +25,11 @@ $py = (Resolve-Path .\.venv-lean\Scripts\python.exe).Path
 
 | 模式 | args | 验证 |
 |---|---|---|
-| 浏览器桥接 | `["-m","yueying.mcp_server","--browser"]` | 先完成下方 Edge 自检，再连客户端。默认 5 个工具，显式开启导出且重启后 6 个 |
+| 浏览器桥接 | `["-m","yueying.mcp_server","--browser"]` | 先完成下方浏览器自检，再连客户端。默认 5 个工具，显式开启导出且重启后 6 个 |
 | 本地受限 | `["-m","yueying.mcp_server","--local-only"]` | 6 个普通工具，仅本地文件，可再通过 YUEYING_MANAGED_DIR 限定目录 |
 | 普通 | `["-m","yueying.mcp_server"]` | 6 个普通工具，另可按已安装依赖处理支持的 URL |
 
-**Windows 浏览器模式**按 [部署手册](docs/browser-bridge.md) 核对 Edge、阅影扩展（内置嗅探）、ffprobe、FFmpeg 和本地 Vulkan 模型。首次安装时执行 Prepare，手动加载后使用实际 ID 与下载目录执行 Install。更新扩展时执行 Prepare 并刷新原扩展。已有安装且只更新 Python 或 Skill 时跳过 Prepare 和 Install。停止占用管道的浏览器 MCP 后运行 `.\scripts\Bridge.ps1 Check -Python $py`，需看到握手成功及 `All checks passed.`。保留手册的设备、模型、PATH 配置。不把登录票据或媒体地址传给模型。
+**Windows 浏览器模式**按[部署手册](docs/browser-bridge.md)执行 `.\.venv\Scripts\yueying-bridge.exe Prepare`，手动加载扩展，再执行同一命令的 `Install`、`Check`。Chrome 三步均加 `-Browser Chrome`，配置命令和 MCP 进程都设置 `YUEYING_BRIDGE_BROWSER=Chrome`。检查前停止对应浏览器的 MCP。确认握手、下载目录与 `All checks passed.`。旧扩展首次迁移到固定 ID 时重新加载并注册。两个浏览器分别保留自己的偏好。不把登录票据或媒体地址传给模型。
 
 **普通或本地受限模式**可运行 `& $py -m yueying mcp --check` 检查入口，检查实际工具列表和 `list_videos`。需要准备语音模型时用 `& $py -m yueying mcp --setup`，核对模型与冒烟结果，区分失败和跳过。入口检查不代表转写已验证。若要端到端验证，用已获准的本地样片。不要为检测视频能力把整片发到云端。
 

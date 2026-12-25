@@ -186,7 +186,7 @@ def _run_cli(wav: str, model: Path, language: str, threads: int, log) -> dict:
                 f"whisper-cli 退出码 {proc.returncode}：{' / '.join(tail) or '(无错误输出)'}\n"
                 f"  可检查：模型 {model} 是否完整；Vulkan 驱动是否可用"
                 f"{'（当前使用固定 ICD：' + str(icd) + '）' if icd else '（当前使用系统驱动）'}；"
-                "也可改用 --device cpu 并安装可选组 asr"
+                "也可改用 --device cpu "
             )
 
         jf = Path(str(prefix) + ".json")
@@ -219,6 +219,8 @@ def transcribe(wav: str, model_name: str, device: str, language, duration: float
 
 def prepare_model(model_name: str = "auto", log=print) -> dict:
     """Ensure the ggml model exists locally and return what prepare_model() reports."""
+    if not runtime_ready():
+        raise VulkanNotReady("找不到 whisper-cli，请先安装 Vulkan 运行时，或选择 auto。")
     name, path = _resolve_model(model_name, log)
     return {"model": name, "device": "vulkan", "compute_type": "f16",
             "cache_dir": str(path), "requested_model": model_name}
@@ -227,7 +229,10 @@ def prepare_model(model_name: str = "auto", log=print) -> dict:
 if __name__ == "__main__":  # pragma: no cover - tiny CLI for manual runtime setup
     import sys
     if "--install-bin" in sys.argv:
-        download.install_binaries()
+        try:
+            download.install_binaries()
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from None
     if "--install-model" in sys.argv:
         i = sys.argv.index("--install-model")
         download.ensure_model(sys.argv[i + 1] if len(sys.argv) > i + 1 else "small")

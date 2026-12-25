@@ -24,13 +24,13 @@ src/yueying/
   frames.py / report.py  抽帧与 manifest 读取（桥接复用）
   vulkan/                Vulkan whisper.cpp 后端、路径与模型
   bridge/
-    __init__.py          标记可选的 Edge 桥接包，独立模式不导入浏览器相关模块
+    __init__.py          标记可选的 Windows 浏览器 桥接包，独立模式不导入浏览器相关模块
     policy.py            Config 读取与校验、错误码表 MESSAGES、page() 地址规范化
     preferences.py       yueying config，本地设置、首次提示和重装合并
     ipc.py               Windows 命名管道：当前用户 DACL、长度前缀 JSON、Link 收发与按任务分发
-    native_host.py       yueying-host：Edge stdio 与命名管道之间的转发，只放行固定消息类型
+    native_host.py       yueying-host：浏览器 stdio 与命名管道之间的转发，只放行固定消息类型
     jobs.py              Manager：队列、状态机、去重与缓存、接管、索引、取消、清理、DIAG 落盘
-    media.py             文件安全检查、take() 接管、Chunks 分块接收、ffprobe / FFmpeg 校验与无损封装
+    media.py             文件安全检查、take() 接管、Chunks 分块接收、PyAV / FFmpeg 校验与无损封装
     tools.py             五个默认工具及可选导出、参数校验、错误包装、serve()
 src/yueying/bridge 之外的原有模块保持上游结构。
 
@@ -43,7 +43,7 @@ extension/                 MV3 胶水扩展「阅影 · 视频研究助手（实
   adapters/select.mjs    站点规则：mediaURL()、keyOf()、inspectPlayer()、choose()
 
 scripts/
-  Bridge.ps1             Prepare / Install / Check / Uninstall（默认 Edge，`-Browser Chrome` 切换注册表与提示）
+  Bridge.ps1             Prepare / Install / Check / Uninstall（默认 Edge，`-Browser Chrome` 切换宿主、配置、缓存和管道）
   bench_bridge.py        Windows 本地传输检查（不改注册表、Edge 或用户配置）
   edge_smoke.py/.cjs     通过真实 MCP stdio 的冒烟脚本
 
@@ -77,10 +77,10 @@ flowchart LR
   F --> K[hls.mjs 分块拉流]
   J -- downloads.download 到 下载目录/agent-video-bridge/job_id --> L[media.take 接管]
   K -- CHUNK + ACK --> D
-  L --> M[media.verify ffprobe + 三点解码 + 无损封装]
+  L --> M[media.verify PyAV + 三点解码 + 无损封装]
   D -- CHUNK --> N[media.Chunks 写 stream.ts / stream.mp4]
   N --> M
-  M --> O[jobs.index 阅影 Vulkan 转写与索引]
+  M --> O[jobs.index 阅影自动选择设备转写与索引]
   O --> P[get_transcript / get_frames]
 ```
 
@@ -88,21 +88,21 @@ flowchart LR
 
 1. **提交**：`watch_video(url, refresh_media=False)` → `Manager.watch()` 调用 `policy.page()` 规范化地址并计算缓存 key，去重后入队，返回 `{job_id, state}`。
 2. **下发**：工作线程 `Manager._worker()` 把状态置为 `OPENING_TAB`，`acquire()` 通过 `Link.send()` 发送 `START`（含 `url`、`limit`、`chunk`）。
-3. **转发**：`yueying-host` 在管道与 Edge Native Messaging 之间转发长度前缀 JSON，只放行 `PROGRESS`、`DIAG`、`FILE_READY`、`CHUNK`、`END`、`CANCELED`、`ERROR`、`PONG`、`PING`。
+3. **转发**：`yueying-host` 或 `yueying-host-chrome` 在管道与浏览器 Native Messaging 之间转发长度前缀 JSON，只放行 `PROGRESS`、`DIAG`、`FILE_READY`、`CHUNK`、`END`、`CANCELED`、`ERROR`、`PONG`、`PING`。
 4. **开页**：`worker.mjs` 的 `open()` 创建 `active:false` 的 `about:blank` 标签页并静音，安装会话级 DNR 规则 7101（阻止该标签页主框架导航）和 7102（只允许目标站点的页面地址），再导航到目标地址，上报 `SNIFFING`。
 5. **嗅探**：`sniff()` 读取本任务的 `webRequest` 观测，在页面 MAIN world 执行 `inspectPlayer()`，交给 `choose()` 生成下载计划：`direct`（抖音单文件）、`separate`（B 站音视频双轨）、`segmented`（HLS）。
 6. **取回**：
    - `direct` / `separate`：`download()` 安装临时 Referer 规则 7103，离屏文档 `offscreen.mjs` 读取完整资源生成 Blob，再用 `downloads.download` 静默保存到 `<下载目录>\agent-video-bridge\<job_id>\`，最后发送 `FILE_READY`。
    - `segmented`：`hls.mjs` 的 `stream()` 逐片读取，按 `chunk` 大小发送 base64 `CHUNK`，每块等待 `ACK`，结束后发送 `END`。
-7. **接管与校验**：`acquire()` 核对返回的 key（B 站还核对 cid 与两条轨），`media.take()` 把文件移入工作区，`media.Chunks` 把分块写成 `stream.ts` 或 `stream.mp4`。状态进入 `VERIFYING`，`media.verify()` 做签名、ffprobe、音画对齐、时长比对和三点解码；双轨或 HLS 用 `-c copy` 无损封装为 `source.mp4`。
-8. **索引**：状态进入 `INDEXING`，`Manager.index()` 以 `--local-only` 启动阅影索引子进程（Vulkan 转写），校验 `index/manifest.json`，写入 `ready.json`，状态变为 `READY`。
+7. **接管与校验**：`acquire()` 核对返回的 key（B 站还核对 cid 与两条轨），`media.take()` 把文件移入工作区，`media.Chunks` 把分块写成 `stream.ts` 或 `stream.mp4`。状态进入 `VERIFYING`，`media.verify()` 做签名、PyAV、音画对齐、时长比对和三点解码；双轨或 HLS 用 `-c copy` 无损封装为 `source.mp4`。
+8. **索引**：状态进入 `INDEXING`，`Manager.index()` 以 `--local-only` 启动阅影索引子进程（自动选择转写设备），校验 `index/manifest.json`，写入 `ready.json`，状态变为 `READY`。
 9. **读取**：`READY` 只要求索引有效。`get_transcript` 读取 manifest，`get_frames` 优先查任务内的帧缓存，未命中才检查原片。原片不可用时返回 `MEDIA_EXPIRED`，不会触发获取。
 
 ## 3. 消息协议与状态
 
 ### 3.1 管道与消息格式
 
-- 管道名：`\\.\pipe\com.yueying.bridge.<当前用户 SID>`（`ipc.address()`）。DACL 只允许当前用户，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 与 `FILE_FLAG_FIRST_PIPE_INSTANCE`；已被占用时抛出 `BRIDGE_BUSY`。
+- 管道名：`\\.\pipe\com.yueying.bridge.<当前用户 SID>`（Chrome 在 SID 后追加 `.chrome`，见 `ipc.address()`）。DACL 只允许当前用户，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 与 `FILE_FLAG_FIRST_PIPE_INSTANCE`；已被占用时抛出 `BRIDGE_BUSY`。
 - 帧格式：4 字节小端长度 + UTF-8 JSON，单条上限 `MAX_MESSAGE = 900_000` 字节，且必须 `v == 1`。
 - 握手：宿主连上后发送 `HELLO`（带扩展 ID），MCP 侧回 `PING`，宿主回 `PONG`，之后 `Link.online` 置位。`--browser --check` 最多等待 12 秒。
 - 消息按 `(job_id, attempt)` 分发到当前任务的队列（容量 8）；旧 attempt 的迟到消息不会进入当前任务。对重复送达的 `FILE_READY` / `END`，`Link` 会重发 `ACCEPTED`。
@@ -141,7 +141,7 @@ flowchart LR
   - 抖音：唯一一个 `visibility === "visible"` 且 `currentSrc` 为 `https:` 的 `<video>`，标记 `deferred: true`；
   - B 站：唯一一个可见 `<video>`，标记 `deferred: true`；时长缺失时从 `__playinfo__.data.timelength` 或分 P 的 `duration` 读取，分辨率缺失时从 `dash.video[0]` 读取；
   - hls.js 演示页：唯一一个可见且 `currentSrc` 匹配 `blob:https://hlsjs.video-dev.org/` 的 `<video>`。
-- `choose()` 中 `allowDeferred` 只对 `dy` 和 `mux` 生效：此时允许时长、分辨率未知，也不要求 `currentSrc` 出现在已捕获请求中。B 站的 `deferred` 走另一套单轨配对逻辑（见 4.4）。放宽只影响「选哪个地址」，下载后的 ffprobe 与三点解码校验不变。
+- `choose()` 中 `allowDeferred` 只对 `dy` 和 `mux` 生效：此时允许时长、分辨率未知，也不要求 `currentSrc` 出现在已捕获请求中。B 站的 `deferred` 走另一套单轨配对逻辑（见 4.4）。放宽只影响「选哪个地址」，下载后的 PyAV 与三点解码校验不变。
 - 后台标签页加载完成后即使还没有任何媒体请求，也要探测 DOM：`sniff()` 在 `rows.length || curTab?.status === "complete"` 时执行 `inspectPlayer()`，避免一直等到超时。
 - 嗅探总时长约 25 秒，每 350 ms 轮询一次。超时前发送 `DIAG`；若期间出现过媒体记录则报 `AMBIGUOUS_MEDIA`，否则报 `FAILED_SNIFF_TIMEOUT`。
 
@@ -173,7 +173,7 @@ flowchart LR
 - 只精确接受 `https://hlsjs.video-dev.org/demo/` 与 `https://test-streams.mux.dev/`（后者是没有播放器的静态目录页，按设计拒绝）。带查询参数的演示页地址会被 `page()` 拒绝。
 - hls.js 通过 MSE 播放，`currentSrc` 是 `blob:` 地址；后台标签页会在元数据加载前暂停，`readyState` 保持 0。`choose()` 对这种播放器从捕获记录中挑选 m3u8：要求至少一条，且所有 m3u8 路径的第一段相同（同一路流），再选路径最短的作为主清单。
 - `hls.mjs` 的 `parse()` 是白名单解析：必须以 `#EXTM3U` 开头；只放行 `VERSION`、`TARGETDURATION`、`MEDIA-SEQUENCE`、`PLAYLIST-TYPE:VOD`、`INDEPENDENT-SEGMENTS`、`PROGRAM-DATE-TIME` 等标签；必须有 `#EXT-X-ENDLIST`；fMP4 只允许一个位于分片之前的 `EXT-X-MAP`。主清单选择最低 `BANDWIDTH` 且未声明独立 `AUDIO` / `VIDEO` / `SUBTITLES` 组的变体，并且只向下解析一层。
-- 页面时长已知时，清单总时长须与之相差不超过 `max(2, 5%)`；后台暂停导致时长未知时跳过这一比对，由后续 ffprobe 与三点解码兜底。
+- 页面时长已知时，清单总时长须与之相差不超过 `max(2, 5%)`；后台暂停导致时长未知时跳过这一比对，由后续 PyAV 与三点解码兜底。
 - 所有请求使用 `redirect: "error"`、`credentials: "omit"`、`referrerPolicy: "no-referrer"`。401 / 403 为 `FAILED_DOWNLOAD_AUTH`，408 / 502 / 503 / 504 为 `NETWORK_TEMPORARY`。分片地址必须落在 `test-streams.mux.dev`。
 - 分块通过 Native Messaging 以 base64 发送，每块等待对应 `seq` 的 `ACK`。`media.Chunks` 只接受顺序 `seq`，允许完全相同的最后一块重放；`kind` 决定写入 `stream.ts` 还是 `stream.mp4`；结束时核对 `parts`、`bytes`、`seq`。`END` 只接受非 B 站 key，演示页要求 key 为 `mux:player`。
 - `verify(..., remux=True)` 把 `stream.ts` / `stream.mp4` 无损封装为 `source.mp4`，成功后删除输入文件，因此任务结束后不应残留 `stream.ts`。
@@ -198,7 +198,7 @@ flowchart LR
 
 #### 对话偏好和可选导出
 
-`cli.main()` 将 `config` 命令交给 `bridge.preferences`。安装、重装和偏好修改复用 Config 校验，使用同目录临时文件原子替换。普通模式可先保存偏好，启动 Edge 桥接仍要求安装字段。Skill 读取策略并负责询问，宿主决定原生视频能力。权限边界和模拟对话见 [05 首次配置与权限](05-skill-preferences.md)。
+`cli.main()` 将 `config` 命令交给 `bridge.preferences`。安装、重装和偏好修改复用 Config 校验，使用同目录临时文件原子替换。普通模式可先保存偏好，启动浏览器桥接仍要求安装字段。Skill 读取策略并负责询问，宿主决定原生视频能力。权限边界和模拟对话见 [05 首次配置与权限](05-skill-preferences.md)。
 
 `browser_tools()` 按启动配置注册可选的 `export_media`。每次调用重新核对配置、明确确认、任务归属与原片期限，使用现有 `read()` 保护复制过程。导出目标必须是工作区外的已有本地目录，独占创建文件。导出不更新原片截止时间。
 
@@ -222,12 +222,12 @@ flowchart LR
 
 1. 修改 `src/yueying/bridge/` 或 `mcp_server.py`。因为是 `pip install -e` 安装，重启浏览器模式 MCP 即生效。
 2. 运行 Python 回归（见第 6 节）。
-3. 如需真机验证，先确认没有其他浏览器模式实例占用管道，再运行 `Bridge.ps1 Check`（Chrome 加 `-Browser Chrome`，检查 Chrome 注册项并输出 `Chrome handshake` / `Chrome PING/PONG OK`）。
+3. 如需真机验证，先确认同一浏览器没有其他实例占用管道，再运行 `Bridge.ps1 Check`（Chrome 加 `-Browser Chrome`，检查 Chrome 注册项并输出 `Chrome handshake` / `Chrome PING/PONG OK`）。
 
 ### 5.2 改扩展代码
 
 1. 修改仓库 `extension/` 下的文件。
-2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。Edge 加载的是这个副本，不是仓库目录（Chrome 同样加载该副本，使用 `-Browser Chrome` 时提示 `chrome://extensions`）。
+2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。浏览器加载的是这个副本，不是仓库目录（Chrome 同样加载该副本，使用 `-Browser Chrome` 时提示 `chrome://extensions`）。
 3. 在 `edge://extensions`（Chrome 为 `chrome://extensions`）点击「阅影 · 视频研究助手（实验）」的**刷新**。
 4. 运行 `node --test tests/sniffer.test.mjs tests/extension.test.mjs`，再做真机验证。
 
@@ -264,7 +264,6 @@ flowchart LR
 
 ~~~powershell
 node --test tests/sniffer.test.mjs tests/extension.test.mjs
-$env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 & .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short
 .\scripts\Bridge.ps1 Check
 .\scripts\Bridge.ps1 Check -Browser Chrome   # 仅只读检查 Chrome 注册项与握手，不执行 Install/Uninstall
@@ -272,21 +271,11 @@ $env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 
 本轮生命周期回归与集成测试命令、环境和跳过项见 [04 媒体生命周期](04-media-lifecycle.md)。使用临时工作区和可控时钟，无需操作日常 Edge 或真实缓存。
 
-在 `8fc6132` 上的实测结果：
-
-- Node：22 passed / 0 failed。
-- Python：ffprobe 在 PATH 中时为 227 passed, 7 skipped, 3 deselected。其中 4 个跳过是 `test_pipeline` 中需要 `YUEYING_BRIDGE_TEST_ASR` 才运行的本地 Vulkan 集成用例，3 个是缺少 `test-media/test_zh.mp4` 的 CLI 兼容用例。
-- 如果 PATH 中没有 ffprobe，`test_browser_bridge.py` 中带 `requires ffprobe` 标记的 11 个用例会跳过，结果变为 220 passed, 14 skipped, 3 deselected。
-- `Bridge.ps1 Check`：`Edge PING/PONG OK`、`All checks passed.`；`Bridge.ps1 Check -Browser Chrome` 检查 Chrome 注册表并在握手失败时报告 `Chrome handshake`（见 `03-handoff.md`）。
-
-覆盖要点：
-
-- `tests/extension.test.mjs`：只选当前播放器、不选预加载或 blob；B 站页面与 cid 绑定；HLS 点播与主清单；加密、独立音轨、字节范围、间断、直播等拒绝；跨站与带凭证地址拒绝；分块顺序、取消与 HTTP 错误；抖音后台 `deferred`；B 站 `backupUrl`、后台单轨配对、非标准端口过滤、同 host 优先与 fallbacks；抖音短链中间跳；hls.js blob 播放器与时长未知。
-- `tests/test_browser_bridge.py`：地址拒绝与规范化、消息帧、转写分页、工具集合与多余参数、离线、取消与去重、暂时性错误重试一次、分块接收、路径与硬链接拒绝、坏媒体、cid 混用、双轨合并、TS / fMP4 分块与重封装、完整流水线、命名管道独占与旧 attempt 隔离、B 站旧 cid 淘汰、演示页只接受精确地址。
+桥接集成测试可设置 `YUEYING_BRIDGE_TEST_ASR=1`。默认使用可用的本地模型，也可以指定设备和模型。历史测试环境见交接文档。
 
 ### 6.2 真机验收清单
 
-每次改动扩展或桥接逻辑后，在日常 Edge 中逐项确认：
+每次改动扩展或桥接逻辑后，在所选浏览器中逐项确认：
 
 - [ ] `Prepare` 后已在 `edge://extensions` 刷新扩展，`Bridge.ps1 Check` 全部通过。
 - [ ] 抖音普通作品页：到达 `READY`，转写与取帧正常，任务页自动关闭。

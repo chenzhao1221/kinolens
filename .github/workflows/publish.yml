@@ -1,47 +1,22 @@
-# 发布到 PyPI：在 GitHub 上发一个 Release 就会自动构建并上传。
-# 需要先在 PyPI 项目设置里添加 Trusted Publisher：owner vsh5dvsch7-png，repo yueying，workflow publish.yml，environment pypi
-#
-# Publishing a GitHub Release: (1) builds and uploads to PyPI via trusted publishing, then
-# (2) publishes server.json to the official MCP Registry with mcp-publisher (GitHub OIDC, no secrets).
-# Registry versions are immutable: a botched 0.2.0 becomes 0.2.1 (tests/test_version_sync.py keeps
-# server.json, pyproject.toml and __version__ in step). Manual fallback on the owner's machine:
-#   mcp-publisher login github && mcp-publisher publish
-name: publish
-
-on:
-  release:
-    types: [published]
-
+# This checkout is distributed locally. Build artifacts without publishing
+# to the upstream PyPI project or the MCP registry.
+name: build-local-packages
+on: workflow_dispatch
+permissions:
+  contents: read
 jobs:
-  pypi:
+  build:
     runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
-      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install build && python -m build
-      - uses: pypa/gh-action-pypi-publish@release/v1
-
-  registry:
-    needs: pypi
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: Wait for PyPI to serve the new version
-        run: sleep 90
-      - name: Install mcp-publisher
-        run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
-          ./mcp-publisher --version
-      - name: Login to the MCP Registry (GitHub OIDC)
-        run: ./mcp-publisher login github-oidc
-      - name: Publish server.json
-        run: ./mcp-publisher publish
+      - run: python -m pip install build twine
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - run: python .github/scripts/windows_zip.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yueying
+          path: dist/*

@@ -31,7 +31,7 @@
 
 ### 核心根因记录（含猫抓屏蔽抖音源码证据）
 1. **猫抓 2.7.4 硬编码屏蔽抖音**：
-   - 安装路径：`C:\Users\chenxiao\AppData\Local\Microsoft\Edge\User Data\Default\Extensions\oohmdefbjalncfplafanlagojlakmjci\2.7.4_0`
+   - 安装路径：`%USERPROFILE%\AppData\Local\Microsoft\Edge\User Data\Default\Extensions\<旧扩展 ID>\2.7.4_0`
    - `js/init.js:10-13`：`G.damnUrl = [/^https:\/\/.*\.douyin\.com\/.*$/i]; G.damnUrlSet = new Set();`
    - `js/init.js:171`：`damn: true`（强制屏蔽网站开关，且 `options.html` 未暴露 UI 开关）
    - `js/background.js:105`：`if (G.damn && G.damnUrlSet.has(data.tabId)) { return; }`
@@ -39,42 +39,20 @@
 2. **Edge 后台标签页延迟媒体管线**：`active: false` 标签页下 `visState === "hidden"`，Edge 延迟了 `<video>` 布局与解码（`readyState=0`、`w=0,h=0`），导致抖音未发出网络请求、B站停在 `paused=true, readyState=0`。
 3. **Edge 受限站点**：初期 `Preferences` 中 `extensions.user_permissions.restricted_sites` 含 `https://www.bilibili.com`，已由用户移除。
 4. **脱敏诊断日志留存路径**（位于仓库外，未提交 git）：
-   - `C:\Users\chenxiao\.yueying-bridge\logs\real-site-diag.log`
-   - `C:\Users\chenxiao\.yueying-bridge\logs\bridge-diag.jsonl`
+   - `%USERPROFILE%\.yueying-bridge\logs\real-site-diag.log`
+   - `%USERPROFILE%\.yueying-bridge\logs\bridge-diag.jsonl`
 
 ---
 
-## 2. 真实环境部署与 MCP 配置
+## 2. 旧版部署记录
 
-- **日常 Edge 配置**：`Default`（全程未关闭日常 Edge，未修改全局下载目录 `I:\downloads`）
-- **猫抓（Cat-Catch）**：ID `oohmdefbjalncfplafanlagojlakmjci`，版本 `2.7.4`，外部消息接口兼容
-- **阅影胶水扩展**：ID `hldljjhpgnjenamegeecfbobabibcfgi`，解压目录 `C:\Users\chenxiao\.yueying-bridge\extension`
-- **HKCU Native Host 注册**：`HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge` → `C:\Users\chenxiao\.yueying-bridge\com.yueying.bridge.json`
-- **桥接配置**：`C:\Users\chenxiao\.yueying-bridge\config.json`（`downloads=I:\downloads`，`ffprobe=H:\video-project\tools\bin\ffprobe.exe`，`workspace=C:\Users\chenxiao\.yueying-bridge\cache`）
+历史验收使用 Edge 默认用户配置。现行安装和 MCP 示例见[部署手册](browser-bridge.md)。
+
 - **握手与启动顺序实测**：
   - `Bridge.ps1 Check`：`Cat Catch compatible API 2.7.4` + `Edge PING/PONG OK` + `All checks passed.`
   - 断开重连（Edge 先启动，连续两次 `--browser --check`）：第 1 次 `2462 ms`（exit 0），第 2 次 `7519 ms`（exit 0）
   - MCP 先启动（停 `yueying-host.exe` 后先起 MCP，由扩展 5s 定时器拉起新 host）：`5061 ms` 完成 `Edge PING/PONG OK`（exit 0）
   - 卸载 → 重装 → 自检全周期（`Uninstall` → 确认注册表清空 → `Install` → `Check`）：全部通过，交付时处于完全就绪状态。
-
-### 真实可用 MCP 客户端配置
-```json
-{
-  "mcpServers": {
-    "yueying-browser": {
-      "command": "C:\\Users\\chenxiao\\yueying\\.venv-lean\\Scripts\\python.exe",
-      "args": ["-m", "yueying.mcp_server", "--browser"],
-      "env": {
-        "YUEYING_DEVICE": "vulkan",
-        "YUEYING_MODEL": "large-v3-turbo",
-        "PATH": "H:\\video-project\\tools\\bin;%PATH%"
-      }
-    }
-  }
-}
-```
-
----
 
 ## 3. 各站点独立支持状态与真实实测数据
 
@@ -87,7 +65,7 @@
 | `D2` | `www.douyin.com/video/7220432582184406332` | 109.98s | 38.03s | 38.21s | 7 | 28,036 B (`10.0s`) | **READY** |
 | `D1` | `www.douyin.com/video/6883230583552511235` | 390.38s | 106.08s | 106.24s | 130 | 63,605 B (`10.0s`) | **READY** |
 
-- 静默下载、自动交接、`ffprobe`/FFmpeg 三点解码、Vulkan `large-v3-turbo` 转写、按时间戳取帧、任务页自动回收、`I:\downloads\agent-video-bridge` 零残留均已真机验证通过。
+- 静默下载、自动交接、`ffprobe`/FFmpeg 三点解码、Vulkan `large-v3-turbo` 转写、按时间戳取帧、任务页自动回收、`<下载目录>\agent-video-bridge` 零残留均已真机验证通过。
 
 ### 3.2 B站（真实日常 Edge：**单 P 与合集 P1 已通过验收**；`P2` 后台单轨配对修复已同步待刷新复测）
 | 样本 | BV / P / CID | 时长 | 首段文字耗时 | 首图耗时 | 原话段数 | 首图大小 (`actual_sec`) | 结果 |
@@ -129,8 +107,8 @@
 ## 6. 尚未解决或未真机覆盖的项目与补测步骤
 
 1. **B站合集 `P2`（`BV1RP4y1R7oc/?p=2`）真机最终复测**：
-   - 最新修复（`select.mjs` 忽略带端口 `backupUrl` + 后台单轨命中时配对同 `__playinfo__` 另一条 CID 轨）已提交、通过单测并同步至 `C:\Users\chenxiao\.yueying-bridge\extension`。
-   - 复测步骤：在 `edge://extensions` 点一次「阅影 · 视频研究助手（实验）」的**刷新**，然后运行 `& .\.venv-lean\Scripts\python.exe C:\Users\chenxiao\.yueying-bridge\logs\run_batch.py P2`，确认输出 `READY`、`cid=1266687892` 且时长/原话与 `P1`（`391.00s`）完全独立。
+   - 最新修复（`select.mjs` 忽略带端口 `backupUrl` + 后台单轨命中时配对同 `__playinfo__` 另一条 CID 轨）已提交、通过单测并同步至 `%USERPROFILE%\.yueying-bridge\extension`。
+   - 复测步骤：在 `edge://extensions` 点一次「阅影 · 视频研究助手（实验）」的**刷新**，然后运行 `& .\.venv-lean\Scripts\python.exe %USERPROFILE%\.yueying-bridge\logs\run_batch.py P2`，确认输出 `READY`、`cid=1266687892` 且时长/原话与 `P1`（`391.00s`）完全独立。
 2. **抖音短链（`v.douyin.com`）真机实测**：
    - `video-test-samples.md` 暂无真实短链样本；代码与单测已覆盖，拿到任意一条有权测试的 `https://v.douyin.com/...` 短链后直接传 `watch_video` 即可验收。
 3. **公网真实 HLS 播放页（带 `<video>` 播放器）真机实测**：
@@ -189,7 +167,7 @@ https://hlsjs.video-dev.org/demo/
 - Node：node --test tests/extension.test.mjs → 22 passed / 0 failed
 - Python：.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short → 227 passed, 7 skipped, 3 deselected
 - Bridge.ps1 -Action Check：Cat Catch compatible API 2.7.4 + Edge PING/PONG OK + All checks passed.
-- I:\downloads\agent-video-bridge：0 残留
+- <下载目录>\agent-video-bridge：0 残留
 - 待办：在 edge://extensions 刷新「阅影 · 视频研究助手（实验）」以加载 90eb4ca，再运行 run_final3.py DS HLS。
 
 ---
@@ -211,7 +189,7 @@ https://hlsjs.video-dev.org/demo/
 - 原话段数：58
 - 首段样本：[0.00-1.36] 让AI写完稿；[1.36-3.38] 最麻烦的是你想改一个词；[3.38-6.02] 还得先打一大段话给他指路
 - 取帧：requested_sec=10.0，actual_sec=10.0，JPEG 29,948 B
-- I:\downloads\agent-video-bridge 残留：0
+- <下载目录>\agent-video-bridge 残留：0
 
 ### 8.2 公网 HLS：真机通过
 
@@ -227,7 +205,7 @@ https://hlsjs.video-dev.org/demo/
 - 原话段数：139
 - 首段样本：[0.00-5.00] This is for the first time I'm going to show you how to break it down.
 - 取帧：requested_sec=10.0，actual_sec=10.0，JPEG 9,093 B
-- I:\downloads\agent-video-bridge 残留：0
+- <下载目录>\agent-video-bridge 残留：0
 
 ### 8.3 环境
 

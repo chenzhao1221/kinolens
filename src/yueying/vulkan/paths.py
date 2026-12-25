@@ -16,8 +16,6 @@ Overrides (highest priority first):
     YUEYING_VULKAN_MODELS / YUYING_VK_MODELS / WHISPER_VK_MODELS   models directory only
     YUEYING_VULKAN_ICD                                       explicit ICD json
 
-When no override is set, existing legacy layouts (~/.workbuddy/bin/whisper-vulkan
-and ~/.workbuddy/bin/whisper-models) are reused automatically.
 """
 from __future__ import annotations
 
@@ -60,10 +58,7 @@ def bin_dirs() -> list[Path]:
         if _bin_env() is not None and _home_env() is not None:
             out.append(_home_env() / "bin")
         return _dedupe(out)
-    return _dedupe([
-        app_dir() / "bin",
-        Path.home() / ".workbuddy" / "bin" / "whisper-vulkan",
-    ])
+    return [app_dir() / "bin"]
 
 
 def models_dirs() -> list[Path]:
@@ -74,10 +69,7 @@ def models_dirs() -> list[Path]:
             out.append(_models_env())
         out.append((_home_env() or app_dir()) / "models")
         return _dedupe(out)
-    return _dedupe([
-        app_dir() / "models",
-        Path.home() / ".workbuddy" / "bin" / "whisper-models",
-    ])
+    return [app_dir() / "models"]
 
 
 def primary_models_dir() -> Path:

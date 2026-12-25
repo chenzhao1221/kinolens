@@ -4,15 +4,11 @@
 
 ## 先读结论
 
-本地开发分支 feat/agent-video-browser，从 feat/agent-video-base 的 b91313586bfd2bcabf3cd3d782048f6b25dd21a4 继续。没有向远端推送。两个原远端均指向上游。不要推上游。工作副本 C:\Users\chenxiao\yueying。用 git rev-parse HEAD 获取本次分支最新提交。
-
 能在隔离 Edge 中用本地页面和猫抓替身完成下载、落盘、校验、Vulkan 转写、按秒返回 MCP 图片。**真实站点适配均为实验性，尚不能宣布 M1–M5 全部通过。** 未在日常 Edge 中安装猫抓、加载本扩展或保留注册。安装说明见 [browser-bridge.md](browser-bridge.md)。
-
-用户材料在 I:\downloads 的 01、02 文档，交接报告位于用户目录 .kiro\crew\workspace\manga-lab\wb-tests\yueying-fork-t1-t5-result.md，授权样本清单在 D:\Documents\video-test-samples.md。原始材料留在本机。用户希望节约 5 小时限额，余量不足时先保存交接。
 
 ## 实测记录
 
-系统为 Windows，Edge 158.0.4370.61，Python 3.13.14，Node 26.13，FFmpeg/ffprobe 取自 H:\video-project\tools\bin，ffprobe N-129288-gc81e35cf2b-20261125。沿用 01 的 RX 7700 XT、whisper.cpp Vulkan、large-v3-turbo。固定样片为仓库 test-media/test_zh_small.mp4，640×360，24 秒。下表各行复用了同一素材，耗时为单次测得的累计秒数，不能算成不同真实作品。双轨、TS、fMP4 样本由 FFmpeg 无损拆分或重封装。
+系统为 Windows，Edge 158.0.4370.61，Python 3.13.14，Node 26.13，FFmpeg/ffprobe 取自 <旧版工具目录>，ffprobe N-129288-gc81e35cf2b-20261125。沿用 01 的 RX 7700 XT、whisper.cpp Vulkan、large-v3-turbo。固定样片为仓库 test-media/test_zh_small.mp4，640×360，24 秒。下表各行复用了同一素材，耗时为单次测得的累计秒数，不能算成不同真实作品。双轨、TS、fMP4 样本由 FFmpeg 无损拆分或重封装。
 
 |路径|成功/尝试|首段查询|首图|证据与限制|
 |---|---:|---:|---:|---|
@@ -27,7 +23,6 @@
 回归套件在分支开发副本运行，Python 229 passed / 3 skipped / 3 deselected，92.40 s。原有三个跳过源于缺 test_zh.mp4。Node 14/14。下列命令适用于本机，独立干净环境需先装 dev 和 bridge 依赖。
 
 ~~~powershell
-$env:Path = "H:\video-project\tools\bin;$env:Path"
 $env:COLUMNS = "180"
 $env:YUEYING_BRIDGE_TEST_ASR = "1"
 & .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short
@@ -43,7 +38,6 @@ S4 的 100 MiB 同数据实测通过 Python 模拟浏览器 stdio、独立宿主
 
 ~~~powershell
 $env:NODE_PATH = "$env:USERPROFILE\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules"
-$env:Path = "H:\video-project\tools\bin;$env:Path"
 node scripts/edge_smoke.cjs (Resolve-Path .\.venv-lean\Scripts\python.exe).Path (Resolve-Path .\.venv-lean\Scripts\yueying-host.exe).Path (Get-Command pwsh).Source
 ~~~
 

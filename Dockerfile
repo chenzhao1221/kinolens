@@ -30,6 +30,8 @@ ENV PYTHONUTF8=1 \
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
+COPY scripts/Bridge.ps1 ./scripts/
+COPY extension ./extension
 RUN pip install --no-cache-dir . \
     && mkdir -p /data/yueying_out /data/huggingface
 

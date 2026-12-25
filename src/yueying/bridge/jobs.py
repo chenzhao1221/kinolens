@@ -12,13 +12,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from yueying import report
-from . import media
+from . import media, policy
 from .policy import Failure, require, page, number
 
 
 def _write_diag(job_id, key, diag):
     try:
-        p = Path.home() / '.yueying-bridge' / 'logs' / 'bridge-diag.jsonl'
+        p = policy.config_path().parent / 'logs' / 'bridge-diag.jsonl'
         p.parent.mkdir(parents=True, exist_ok=True)
         rec = {'ts': time.strftime('%Y-%m-%d %H:%M:%S'), 'job_id': job_id, 'key': key, 'diag': diag}
         with p.open('a', encoding='utf8') as f:
@@ -120,7 +120,7 @@ def clean(root):
 class Manager:
     def __init__(self, cfg, link, cid_resolver=None):
         self.cfg, self.link, self.cid_resolver = cfg, link, cid_resolver
-        self.base = cfg.workspace / "jobs"
+        self.base = cfg.workspace / ("jobs-chrome" if policy.browser() == "Chrome" else "jobs")
         self.base.mkdir(parents=True, exist_ok=True)
         media.safe(self.base)
         self.lock = threading.RLock()
@@ -477,7 +477,7 @@ class Manager:
     def index(self, j, root):
         from yueying.mcp_server import Job, build_command
         entry = root / "index"
-        model = os.getenv("YUEYING_MODEL") or "large-v3-turbo"
+        model = os.getenv("YUEYING_MODEL") or "auto"
         device = os.getenv("YUEYING_DEVICE") or "auto"
         src = str(j.source)
         cmd = build_command(src, entry, model=model)

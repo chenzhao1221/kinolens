@@ -12,7 +12,7 @@ def relay(extension, stdin, stdout):
     connected = threading.Event()
     handle = None
 
-    def from_edge():
+    def from_browser():
         try:
             while True:
                 msg = receive(stdin.read)
@@ -23,10 +23,10 @@ def relay(extension, stdin, stdout):
         except Exception:
             stopped.set()
             if handle is not None:
-                # Edge went away. End both directions even on a blocked synchronous ReadFile.
+                # Browser went away. End both directions even on a blocked synchronous ReadFile.
                 os._exit(0)
 
-    threading.Thread(target=from_edge, daemon=True).start()
+    threading.Thread(target=from_browser, daemon=True).start()
     delay = .1
     while not stopped.is_set():
         try:
@@ -48,7 +48,13 @@ def relay(extension, stdin, stdout):
         handle.Close()
 
 
-def main():
+def chrome_main():
+    return main("Chrome")
+
+
+def main(browser="Edge"):
+    # Native hosts inherit the browser environment, not the MCP process's.
+    os.environ["YUEYING_BRIDGE_BROWSER"] = browser
     try:
         import msvcrt
         cfg = Config.load()

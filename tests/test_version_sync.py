@@ -1,8 +1,4 @@
-"""The version must agree everywhere a release reads it from.
-
-server.json (MCP Registry), pyproject.toml (PyPI), yueying.__version__ (runtime) and the
-Claude Code plugin manifest. Registry versions are immutable, so a mismatch must fail before tagging.
-"""
+"""Local distribution, launcher and plugin consistency."""
 import json
 import re
 from pathlib import Path
@@ -32,34 +28,17 @@ def test_pyproject_matches_package_version():
     assert _pyproject_version() == yueying.__version__
 
 
-def test_server_json_matches_package_version():
-    server = _json("server.json")
-    assert server["version"] == yueying.__version__
-    assert server["packages"], "server.json must list at least one package"
-    for pkg in server["packages"]:
-        assert pkg["version"] == yueying.__version__
-        assert pkg["identifier"] == "yueying"
+def test_local_mcp_config():
+    for file in ("server.json", ".mcp.json"):
+        server = _json(file)["mcpServers"]["yueying"]
+        assert server["command"] == "yueying-mcp"
+        assert server["env"]["YUEYING_DEVICE"] == "auto"
 
 
 def test_plugin_manifest_matches_package_version():
     plugin = _json(".claude-plugin/plugin.json")
     assert plugin["name"] == "yueying"
     assert plugin["version"] == yueying.__version__
-
-
-def test_registry_name_marker_on_readme_line_one():
-    first = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()[0]
-    assert first.strip() == "<!-- mcp-name: io.github.vsh5dvsch7-png/yueying -->"
-    assert _json("server.json")["name"] == "io.github.vsh5dvsch7-png/yueying"
-
-
-def test_server_json_registry_limits():
-    """The registry schema (2025-12-11) caps ServerDetail.description at 100 characters; the publish job
-    would reject the release otherwise."""
-    server = _json("server.json")
-    assert 1 <= len(server["description"]) <= 100, len(server["description"])
-    assert len(server["title"]) <= 100
-    assert server["$schema"].startswith("https://static.modelcontextprotocol.io/schemas/")
 
 
 def test_install_cmd_prints_valid_json():
