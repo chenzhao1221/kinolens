@@ -16,11 +16,97 @@ from . import media, policy
 from .policy import Failure, require, page, number
 
 
+_SAFE_DIAG_HOST = re.compile(r"^[a-zA-Z0-9.-]{1,128}$")
+_SAFE_DIAG_CODE = re.compile(r"^[A-Z0-9_]{1,48}$")
+_SAFE_DIAG_MIME = re.compile(r"^[a-zA-Z0-9/+._-]{0,64}$")
+_SAFE_DIAG_TOKEN = re.compile(r"^[a-zA-Z0-9_-]{0,32}$")
+
+
+def _sanitize_diag(diag):
+    """Strict allowlist sanitizer for diagnostics written to bridge-diag.jsonl (no URLs, paths, titles, or raw errors)."""
+    if not isinstance(diag, dict):
+        return {}
+    out = {}
+    for k in ("stage", "errCode", "lastErr"):
+        v = diag.get(k)
+        if isinstance(v, str) and _SAFE_DIAG_CODE.fullmatch(v):
+            out[k] = v
+    ts = diag.get("tabStatus")
+    if isinstance(ts, str) and ts in ("loading", "complete", "unloaded", ""):
+        out["tabStatus"] = ts
+    oc = diag.get("obsCount")
+    if isinstance(oc, int) and not isinstance(oc, bool) and oc >= 0:
+        out["obsCount"] = oc
+    ah = diag.get("allHosts")
+    if isinstance(ah, list):
+        out["allHosts"] = [h for h in ah[:20] if isinstance(h, str) and _SAFE_DIAG_HOST.fullmatch(h)]
+    os_list = diag.get("obsSummary")
+    if isinstance(os_list, list):
+        cleaned = []
+        for item in os_list[:15]:
+            if not isinstance(item, dict):
+                continue
+            host = item.get("host") if isinstance(item.get("host"), str) and _SAFE_DIAG_HOST.fullmatch(item["host"]) else ""
+            mime = item.get("type") if isinstance(item.get("type"), str) and _SAFE_DIAG_MIME.fullmatch(item["type"]) else ""
+            req_type = item.get("reqType") if isinstance(item.get("reqType"), str) and _SAFE_DIAG_TOKEN.fullmatch(item["reqType"]) else ""
+            status = item.get("status") if isinstance(item.get("status"), int) and not isinstance(item.get("status"), bool) and 0 <= item["status"] < 1000 else 0
+            cleaned.append({"host": host, "type": mime, "status": status, "reqType": req_type})
+        out["obsSummary"] = cleaned
+    dom = diag.get("dom")
+    if isinstance(dom, dict):
+        cdom = {}
+        if isinstance(dom.get("host"), str) and _SAFE_DIAG_HOST.fullmatch(dom["host"]):
+            cdom["host"] = dom["host"]
+        for k in ("visState", "readyState"):
+            v = dom.get(k)
+            if isinstance(v, str) and _SAFE_DIAG_TOKEN.fullmatch(v):
+                cdom[k] = v
+        vc = dom.get("videoCount")
+        if isinstance(vc, int) and not isinstance(vc, bool) and vc >= 0:
+            cdom["videoCount"] = vc
+        vids = dom.get("videos")
+        if isinstance(vids, list):
+            cvids = []
+            for v in vids[:6]:
+                if not isinstance(v, dict):
+                    continue
+                dur = v.get("dur")
+                cvids.append({
+                    "rs": int(v["rs"]) if isinstance(v.get("rs"), int) and not isinstance(v.get("rs"), bool) else 0,
+                    "ns": int(v["ns"]) if isinstance(v.get("ns"), int) and not isinstance(v.get("ns"), bool) else 0,
+                    "paused": bool(v.get("paused")),
+                    "muted": bool(v.get("muted")),
+                    "w": int(v["w"]) if isinstance(v.get("w"), (int, float)) and not isinstance(v.get("w"), bool) else 0,
+                    "h": int(v["h"]) if isinstance(v.get("h"), (int, float)) and not isinstance(v.get("h"), bool) else 0,
+                    "vw": int(v["vw"]) if isinstance(v.get("vw"), int) and not isinstance(v.get("vw"), bool) else 0,
+                    "vh": int(v["vh"]) if isinstance(v.get("vh"), int) and not isinstance(v.get("vh"), bool) else 0,
+                    "vis": v["vis"] if isinstance(v.get("vis"), str) and _SAFE_DIAG_TOKEN.fullmatch(v["vis"]) else "",
+                    "dur": round(float(dur), 2) if number(dur) else None,
+                    "srcKind": v["srcKind"] if isinstance(v.get("srcKind"), str) and _SAFE_DIAG_TOKEN.fullmatch(v["srcKind"]) else "",
+                    "srcHost": v["srcHost"] if isinstance(v.get("srcHost"), str) and _SAFE_DIAG_HOST.fullmatch(v["srcHost"]) else "",
+                    "enc": bool(v.get("enc")),
+                })
+            cdom["videos"] = cvids
+        bili = dom.get("bili")
+        if isinstance(bili, dict):
+            cdom["bili"] = {
+                "hasInit": bool(bili.get("hasInit")),
+                "hasPlay": bool(bili.get("hasPlay")),
+                "p": int(bili["p"]) if isinstance(bili.get("p"), int) and not isinstance(bili.get("p"), bool) else 0,
+                "vCount": int(bili["vCount"]) if isinstance(bili.get("vCount"), int) and not isinstance(bili.get("vCount"), bool) else 0,
+                "aCount": int(bili["aCount"]) if isinstance(bili.get("aCount"), int) and not isinstance(bili.get("aCount"), bool) else 0,
+                "hasCid": bool(bili.get("hasCid")),
+                "cidMatch": bool(bili.get("cidMatch")),
+            }
+        out["dom"] = cdom
+    return out
+
+
 def _write_diag(job_id, key, diag):
     try:
         p = policy.config_path().parent / 'logs' / 'bridge-diag.jsonl'
         p.parent.mkdir(parents=True, exist_ok=True)
-        rec = {'ts': time.strftime('%Y-%m-%d %H:%M:%S'), 'job_id': job_id, 'key': key, 'diag': diag}
+        rec = {'ts': time.strftime('%Y-%m-%d %H:%M:%S'), 'job_id': job_id, 'key': key, 'diag': _sanitize_diag(diag)}
         with p.open('a', encoding='utf8') as f:
             f.write(json.dumps(rec, ensure_ascii=False) + '\n')
     except Exception:
@@ -58,6 +144,7 @@ class Task:
     media_mode: str = "full"
     quality: str = "standard"
     reuse_transcript_from: str | None = None
+    reuse_lease_id: str | None = None
     frames: dict = field(default_factory=dict)
     frame_lock: threading.Lock = field(default_factory=threading.Lock)
     leases: dict = field(default_factory=dict)
@@ -136,7 +223,7 @@ def _validate_subtitle(sub, key, cid, expected_duration):
         start, end, text = s.get("start"), s.get("end"), s.get("text")
         if not (number(start) and number(end) and end >= start and isinstance(text, str)):
             return None
-        if max_end is not None and (start > max_end or end > max_end):
+        if max_end is not None and (start >= expected_duration or end > max_end):
             return None
         if prev_start >= 0 and start + 2.0 < prev_start:
             return None
@@ -144,7 +231,11 @@ def _validate_subtitle(sub, key, cid, expected_duration):
         if not clean_text:
             continue
         clamped_start = max(float(start), prev_start) if prev_start >= 0 else float(start)
+        if max_end is not None and clamped_start >= expected_duration:
+            return None
         clamped_end = max(float(end), clamped_start)
+        if max_end is not None and clamped_end > expected_duration:
+            clamped_end = float(expected_duration)
         segs.append({"start": round(clamped_start, 3), "end": round(clamped_end, 3), "text": clean_text})
         prev_start = clamped_start
     if not segs:
@@ -410,7 +501,7 @@ class Manager:
                 if j.state in {"FAILED", "CANCELED"} or j.cancel.is_set():
                     continue
                 if j.state == "READY" and not self._check_bili_cid(key, j.cid):
-                    if not j.readers:
+                    if not j.readers and not j.has_active_leases():
                         with contextlib.suppress(Exception):
                             clean(self.base / j.id)
                         del self.tasks[j.id]
@@ -445,14 +536,18 @@ class Manager:
             # Reuse verified transcript on refresh or quality/mode upgrade without re-ASR.
             effective_mode = req_mode
             reuse_id = None
+            reuse_lease_id = None
             if reusable_transcript is not None and req_mode in ("full", "video_only"):
                 reuse_id = reusable_transcript.id
+                reuse_lease_id = str(uuid.uuid4())
+                reusable_transcript.leases[reuse_lease_id] = float("inf")
                 if key and key.startswith("bili:") and media_mode in (None, "full"):
                     effective_mode = "video_only"
             j = Task(
                 str(uuid.uuid4()), canonical, key, page_id=page_id,
                 media_mode=effective_mode, quality=req_quality,
                 reuse_transcript_from=reuse_id,
+                reuse_lease_id=reuse_lease_id,
                 media_state="refreshing" if reuse_id else "pending",
             )
             self.tasks[j.id] = j
@@ -559,6 +654,10 @@ class Manager:
                 media_state = "available" if available else (
                     "not_fetched" if j.media_state == "not_fetched" else "expired"
                 )
+            elif j.state == "FAILED":
+                media_state = "failed"
+            elif j.state == "CANCELED":
+                media_state = "canceled"
             else:
                 media_state = "refreshing" if j.reuse_transcript_from else "pending"
             out = dict(
@@ -590,6 +689,13 @@ class Manager:
                 )
             return out
 
+    def _release_reuse_lease(self, j):
+        if j.reuse_transcript_from and j.reuse_lease_id:
+            src = self.tasks.get(j.reuse_transcript_from)
+            if src is not None:
+                src.leases.pop(j.reuse_lease_id, None)
+            j.reuse_lease_id = None
+
     def cancel(self, jid):
         with self.lock:
             j = self.lookup(jid)
@@ -599,6 +705,7 @@ class Manager:
                     j.state, j.error = "CANCELED", Failure("CANCELED").public()
                     if j.id in self.pending_order:
                         self.pending_order.remove(j.id)
+                    self._release_reuse_lease(j)
             return j.brief()
 
     def shutdown(self):
@@ -669,6 +776,7 @@ class Manager:
                 if j.id in self.pending_order:
                     self.pending_order.remove(j.id)
                 if j.cancel.is_set():
+                    self._release_reuse_lease(j)
                     continue
                 j.state = "OPENING_TAB"
             root = self.base / j.id
@@ -732,6 +840,8 @@ class Manager:
                     j.state = "INDEXING"
                     reused = self._try_reuse_transcript(j, root)
                     if not reused:
+                        if j.reuse_transcript_from is not None:
+                            raise Failure(INDEX)
                         validated = _validate_subtitle(sub_payload, j.key, j.cid, j.info["duration"]) if sub_payload else None
                         if validated is not None:
                             segs, text_source = validated
@@ -760,6 +870,9 @@ class Manager:
                         reason = Failure("CANCELED")
                     j.state = "CANCELED" if reason.code == "CANCELED" else "FAILED"
                     j.error, j.url, j.used = reason.public(), "", time.time()
+            finally:
+                with self.lock:
+                    self._release_reuse_lease(j)
 
     def acquire(self, j, root):
         link, cfg = self.link, self.cfg
@@ -894,3 +1007,4 @@ class Manager:
             if child.alive:
                 child.kill("canceled")
             child.thread.join()
+

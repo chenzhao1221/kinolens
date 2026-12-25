@@ -41,15 +41,24 @@ function Get-BridgeRegistration($Path) {
 }
 function Find-BridgePython {
   $candidates = @()
-  if ($env:VIRTUAL_ENV) { $candidates += "$env:VIRTUAL_ENV\Scripts\python.exe" }
+  if ($env:VIRTUAL_ENV) {
+    $candidates += "$env:VIRTUAL_ENV\Scripts\python.exe"
+    $candidates += "$env:VIRTUAL_ENV\python.exe"
+  }
   $candidates += @("$PSScriptRoot\..\.venv\Scripts\python.exe",
                    "$env:LOCALAPPDATA\kinolens\venv\Scripts\python.exe",
                    "$PSScriptRoot\..\.venv-lean\Scripts\python.exe")
   $cmd = Get-Command kinolens-mcp.exe -CommandType Application -ErrorAction SilentlyContinue
-  if ($cmd) { $candidates += (Join-Path (Split-Path $cmd.Source) 'python.exe') }
+  if ($cmd) {
+    $cmdDir = Split-Path $cmd.Source
+    $candidates += (Join-Path $cmdDir 'python.exe')
+    $candidates += (Join-Path (Split-Path $cmdDir) 'python.exe')
+  }
   foreach ($candidate in $candidates) {
-    if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and
-        (Test-Path -LiteralPath (Join-Path (Split-Path $candidate) $hostName) -PathType Leaf)) { return $candidate }
+    if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    $candDir = Split-Path $candidate
+    if ((Test-Path -LiteralPath (Join-Path $candDir $hostName) -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $candDir "Scripts\$hostName") -PathType Leaf)) { return $candidate }
   }
   throw 'Install KinoLens first (install.cmd or python -m pip install .), or supply -Python.'
 }
@@ -174,3 +183,4 @@ try {
   if ($null -eq $savedBrowser) { Remove-Item Env:KINOLENS_BRIDGE_BROWSER -ErrorAction SilentlyContinue }
   else { $env:KINOLENS_BRIDGE_BROWSER = $savedBrowser }
 }
+

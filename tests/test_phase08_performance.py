@@ -321,3 +321,141 @@ def test_legacy_cache_compatibility_and_quality_validation(tmp_path):
             m.watch(BILI_URL, quality="ultra_8k_invalid")
     finally:
         m.shutdown()
+
+
+def test_h3_refresh_pins_source_transcript_against_sweep_and_forbids_silent_index_fallback(tmp_path, monkeypatch):
+    cfg = Config(tmp_path / "downloads", tmp_path / "workspace", "a" * 32, capacity=500_000)
+    m = jobs.Manager(cfg, FakeLink())
+    asr_calls = []
+    monkeypatch.setattr(m, "index", lambda *a, **kw: asr_calls.append(a))
+    try:
+        # Step 1: Create a READY text_only job via subtitle
+        res1 = m.watch(BILI_URL, media_mode="text_only")
+        jid1 = res1["job_id"]
+        m.link.out.get(timeout=5)
+        m.link.inbox.put({
+            "type": "SUBTITLE_READY",
+            "key": BILI_KEY,
+            "cid": BILI_CID,
+            "title": "防回收测试",
+            "duration": 24.0,
+            "subtitle": {
+                "provider": "bilibili",
+                "source_kind": "platform_manual",
+                "language": "zh-CN",
+                "bvid": "BV1234567890",
+                "cid": BILI_CID,
+                "part": 1,
+                "segments": [{"start": 1.0, "end": 3.0, "text": "受保护的旧字幕"}],
+            },
+        })
+        st1 = wait_final(m, jid1)
+        assert st1["state"] == "READY"
+        # Step 2: Start refresh_media=True; source job MUST be pinned with a lease
+        res2 = m.watch(BILI_URL, refresh_media=True)
+        jid2 = res2["job_id"]
+        m.link.out.get(timeout=5)
+        assert m.tasks[jid1].has_active_leases() is True
+
+        # Make jid1 look expired/old and trigger sweep() while refresh is in-flight -> jid1 MUST survive!
+        m.tasks[jid1].used = time.time() - cfg.ttl - 100
+        m.sweep()
+        assert jid1 in m.tasks
+
+        # Complete refresh -> reuses transcript without running ASR and releases lease afterwards
+        dl = cfg.downloads / "agent-video-bridge" / jid2
+        v2, _ = make_split_tracks(dl)
+        m.link.inbox.put({
+            "type": "FILE_READY",
+            "key": BILI_KEY,
+            "cid": BILI_CID,
+            "title": "防回收测试",
+            "duration": 24.0,
+            "files": [{"path": str(v2), "name": "video.m4s", "bytes": v2.stat().st_size, "id": 1, "cid": BILI_CID}],
+        })
+        st2 = wait_final(m, jid2)
+        assert st2["state"] == "READY"
+        assert asr_calls == []
+        assert st2["excerpt"] == "受保护的旧字幕"
+        # Once refresh finishes and releases the lease, old jid1 is eligible for sweep eviction
+        assert jid1 not in m.tasks or not m.tasks[jid1].has_active_leases()
+
+        # Step 3: If source manifest is corrupt/unreadable during refresh, MUST fail explicitly (INDEX_FAILED),
+        # never silently fall back to index()!
+        (m.base / jid2 / "index" / "manifest.json").unlink()
+        m.tasks[jid2].media_expires_at = time.time() - 10
+        m.tasks[jid2].media_state = "expired"
+        (m.base / jid1 / "index" / "manifest.json").unlink(missing_ok=True)
+        res3 = m.watch(BILI_URL, refresh_media=True)
+        jid3 = res3["job_id"]
+        m.link.out.get(timeout=5)
+        dl3 = cfg.downloads / "agent-video-bridge" / jid3
+        v3, _ = make_split_tracks(dl3)
+        m.link.inbox.put({
+            "type": "FILE_READY",
+            "key": BILI_KEY,
+            "cid": BILI_CID,
+            "title": "防回退测试",
+            "duration": 24.0,
+            "files": [{"path": str(v3), "name": "video.m4s", "bytes": v3.stat().st_size, "id": 2, "cid": BILI_CID}],
+        })
+        st3 = wait_final(m, jid3)
+        assert st3["state"] == "FAILED"
+        assert st3["error"]["code"] == "INDEX_FAILED"
+        assert st3["media_state"] == "failed"  # L1 check too!
+        assert asr_calls == []
+    finally:
+        m.shutdown()
+
+
+def test_h4_m3_l1_diag_allowlist_subtitle_bounds_and_terminal_media_state(mgr):
+    # H4: _sanitize_diag strips URL paths, page titles, rawErr, and unknown fields
+    sanitized = jobs._sanitize_diag({
+        "stage": "SNIFFING",
+        "errCode": "AMBIGUOUS_MEDIA",
+        "rawErr": "leaked https://secret.example.com/token=xyz",
+        "tabStatus": "complete",
+        "obsCount": 1,
+        "obsSummary": [{"host": "upos-sz-estgcos.bilivideo.com", "path": "/signed/secret", "type": "video/mp4", "status": 206, "reqType": "media"}],
+        "dom": {
+            "host": "www.bilibili.com",
+            "href": "https://www.bilibili.com/video/BV1234567890?t=1",
+            "title": "Sensitive Title",
+            "visState": "hidden",
+            "readyState": "complete",
+            "videoCount": 1,
+            "videos": [{"rs": 4, "ns": 1, "paused": False, "muted": True, "w": 640, "h": 360, "vw": 640, "vh": 360, "vis": "visible", "dur": 10.0, "srcKind": "https", "srcHost": "upos-sz-estgcos.bilivideo.com", "srcPathPrefix": "/secret/prefix", "enc": False}],
+        },
+    })
+    dumped = json.dumps(sanitized, ensure_ascii=False)
+    assert "rawErr" not in dumped
+    assert "secret" not in dumped
+    assert "Sensitive Title" not in dumped
+    assert "srcPathPrefix" not in dumped
+    assert sanitized["errCode"] == "AMBIGUOUS_MEDIA"
+
+    # M3: _validate_subtitle rejects segments starting >= duration and non-string text, clamps tail end
+    bad_oob = {
+        "provider": "bilibili", "source_kind": "platform_auto", "bvid": "BV1234567890", "cid": BILI_CID, "part": 1,
+        "segments": [{"start": 31.0, "end": 32.0, "text": "beyond video"}],
+    }
+    assert jobs._validate_subtitle(bad_oob, BILI_KEY, BILI_CID, 30.0) is None
+    bad_obj = {
+        "provider": "bilibili", "source_kind": "platform_auto", "bvid": "BV1234567890", "cid": BILI_CID, "part": 1,
+        "segments": [{"start": 1.0, "end": 2.0, "text": {"bad": 1}}],
+    }
+    assert jobs._validate_subtitle(bad_obj, BILI_KEY, BILI_CID, 30.0) is None
+    tail_sub = {
+        "provider": "bilibili", "source_kind": "platform_auto", "bvid": "BV1234567890", "cid": BILI_CID, "part": 1,
+        "segments": [{"start": 29.0, "end": 30.5, "text": "tail line"}],
+    }
+    res = jobs._validate_subtitle(tail_sub, BILI_KEY, BILI_CID, 30.0)
+    assert res is not None and res[0][0]["end"] == 30.0
+
+    # L1: CANCELED job reports media_state == "canceled" (never "pending" or "refreshing")
+    res_c = mgr.watch(BILI_URL, media_mode="text_only")
+    jid_c = res_c["job_id"]
+    mgr.cancel(jid_c)
+    st_c = wait_final(mgr, jid_c)
+    assert st_c["state"] == "CANCELED"
+    assert st_c["media_state"] == "canceled"

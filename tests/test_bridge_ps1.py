@@ -204,3 +204,27 @@ def test_serve_check_prints_selected_browser_handshake(monkeypatch, capsys):
     monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", "Chrome")
     assert tools.serve(check=True) == 0
     assert "Chrome PING/PONG OK" in capsys.readouterr().err
+
+
+def test_find_bridge_python_supports_non_venv_prefix_layout(tmp_path):
+    """GitHub Actions windows-latest installs Python globally (<prefix>/python.exe + <prefix>/Scripts/kinolens-host.exe)."""
+    prefix = tmp_path / "hosted-py"
+    scripts = prefix / "Scripts"
+    scripts.mkdir(parents=True)
+    py_exe = prefix / "python.exe"
+    host_exe = scripts / "kinolens-host.exe"
+    py_exe.write_bytes(b"")
+    host_exe.write_bytes(b"")
+
+    # Extract Find-BridgePython from Bridge.ps1 and run it with VIRTUAL_ENV pointing to non-venv prefix
+    src = script_text()
+    start = src.index("function Find-BridgePython")
+    end = src.index("function Get-BridgeExtensionId")
+    fn_block = src[start:end]
+    ps_cmd = f"$hostName = 'kinolens-host.exe'; {fn_block}; Find-BridgePython"
+    env = dict(os.environ, VIRTUAL_ENV=str(prefix), LOCALAPPDATA=str(tmp_path))
+    res = subprocess.run(
+        [_powershell(), "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+        check=True, capture_output=True, text=True, env=env, cwd=tmp_path, timeout=20,
+    )
+    assert Path(res.stdout.strip()) == py_exe
