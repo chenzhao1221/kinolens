@@ -135,3 +135,57 @@
    - `https://test-streams.mux.dev/` 为静态目录页（`videoCount: 0`），按规则正确拒绝。若需对真机网页 HLS（TS 与 fMP4）做发布级验收，需提供一个合法的、自带 `<video>` 播放器的未加密 HLS 点播页并加入站点白名单后实测。
 4. **日常使用小提示**：
    - 后续如用浏览器模式 MCP 处理 B站换源/分 P 重排场景，可在初始化 `Manager` 时按需注入 `cid_resolver`，或依赖 TTL 过期回收。
+
+---
+
+## 7. 最后三项真机终验补测（2026-12-25 19:26–21:06，UTC+8）
+
+后续本地提交（均未 push）：
+- c929039：放行抖音短链中间跳 www.iesdouyin.com/share/video/<id>；B站后台配对优先同 CDN host 并提供同 CID fallbacks；精确放行 https://hlsjs.video-dev.org/demo/ 并支持 hls.js MSE blob 播放器从已捕获的 Mux .m3u8 选主清单；media.take() 跨盘搬运后删除空 UUID 目录；失败时上报脱敏 DIAG。
+- 22d9001：抖音 DNR 规则 7102 的 [0-9]{1,24} 重复导致 Chromium RE2 超过 2KB 编译上限、规则被跳过，改为 [0-9]+（keyOf() 仍校验 {1,24}）。
+- 90eb4ca：后台抖音详情页会预加载其他作品，唯一可见 https currentSrc 才是目标，deferred 时不再要求该地址出现在已捕获请求里；后台 hls.js 在元数据前暂停，readyState 保持 0，改为接受唯一可见的 blob:https://hlsjs.video-dev.org/ 播放器；播放器时长未知时跳过清单时长比对，仍由后续 ffprobe 与三点解码校验。
+
+### 7.1 B站分 P P2：真机通过
+
+https://www.bilibili.com/video/BV1RP4y1R7oc/?p=2，job 51e8a923-7d1f-4257-8048-21b345f216aa：
+OPENING_TAB 0.00s → SNIFFING 0.50s → DOWNLOADING 1.50s → VERIFYING 11.51s → INDEXING 14.51s → READY 61.55s。
+测试脚本随后因读取不存在的 Task.media 属性中断，未单独记下首段文字/首图相对提交的耗时；READY 已包含 Vulkan 索引。之后从该缓存任务读取转写与 10s 取帧：8 段，首段 [0.00-2.00] *Dramatic Music*，帧 actual_sec=10.0，JPEG 32,842 B。下载目录 0 残留。
+
+| 维度 | P1 (?p=1) | P2 (?p=2) |
+|---|---|---|
+| cache key | bili:BV1RP4y1R7oc:1 | bili:BV1RP4y1R7oc:2 |
+| job_id | 82966a22-15b4-4685-9522-72ef72265632 | 51e8a923-7d1f-4257-8048-21b345f216aa |
+| cid | 38542707093 | 1266687892 |
+| 标题 | Blender开源电影短片合集 | WING IT（天马行空） 2023 |
+| 文件 | 48,580,979 B | 23,303,114 B |
+| 时长 | 391.00s | 238.03s |
+| 音视频轨 | hevc 1920x804 + aac 2ch 48kHz | h264 1280x720 + aac 2ch 44.1kHz |
+| 段数 / 首段 | 14 / The End | 8 / *Dramatic Music* |
+
+同 BV 不同 P 的 key、cid、落盘文件、时长、编码和首段均不同，未串缓存、未串音轨。
+
+### 7.2 抖音短链 DS：尚未通过，修复已同步、待刷新复测
+
+https://v.douyin.com/pTvjaKlDFVo/
+- 19:26：TAB_RELEASED。短链两跳为 v.douyin.com → www.iesdouyin.com/share/video/7715725551889042751/ → www.douyin.com/video/7715725551889042751，中间跳被旧 DNR/keyOf 拒绝。
+- 19:40：DOWNLOAD_FAILED，脱敏 DIAG：规则 7102 因 RE2 2KB 上限被跳过。
+- 21:05（刷新后）：已落到 https://www.douyin.com/video/7715725551889042751，25.52s AMBIGUOUS_MEDIA。DIAG：唯一可见 video 的 currentSrc 主机为 v26-web.douyinvod.com，路径前缀 /78238504ffdec4cb824bea714d604cd7/6b；同时观测到 v11-weba.douyinvod.com 上另外两条 video/mp4 预加载，路径前缀不同。旧逻辑在已捕获请求非空时要求 currentSrc 命中捕获集合，因此拒绝。
+
+90eb4ca 已按「唯一可见 https currentSrc」放行这种预加载场景，并同步到扩展目录。尚未在刷新后的 Edge 上复测到 READY，不能记为短链真机通过。
+
+### 7.3 公网 HLS：尚未通过，修复已同步、待刷新复测
+
+https://hlsjs.video-dev.org/demo/
+- 19:26：DOMAIN_NOT_ALLOWED（当时未放行该域名）。
+- 19:40：UNSUPPORTED_STREAM_TYPE，播放器 readyState 尚未就绪。
+- 21:05：25.52s AMBIGUOUS_MEDIA。DIAG：title 为 hls.js demo，1 个可见 video，srcKind 为 blob，readyState 0，paused true，visState hidden；观测捕获到 test-streams.mux.dev/x36xhzz/x36xhzz.m3u8 与变体 url_0 的 m3u8，类型 audio/mpegurl。lastErr 为空，说明 inspectPlayer() 因 readyState >= 1 条件返回 null，未进入 choose()。
+
+公开清单 x36xhzz 的变体是 MPEG-TS 分片（.ts，含 EXT-X-ENDLIST），默认 demo 流按此为 TS；真机分块下载、封装、转写和取帧尚未跑通，不能记为 HLS 真机通过。90eb4ca 已改为接受后台暂停的 blob 播放器。
+
+### 7.4 回归与环境
+
+- Node：node --test tests/extension.test.mjs → 22 passed / 0 failed
+- Python：.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short → 227 passed, 7 skipped, 3 deselected
+- Bridge.ps1 -Action Check：Cat Catch compatible API 2.7.4 + Edge PING/PONG OK + All checks passed.
+- I:\downloads\agent-video-bridge：0 残留
+- 待办：在 edge://extensions 刷新「阅影 · 视频研究助手（实验）」以加载 90eb4ca，再运行 run_final3.py DS HLS。
