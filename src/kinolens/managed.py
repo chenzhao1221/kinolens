@@ -1,8 +1,8 @@
 """Managed-local-file entry point for the main (browser) project.
 
-This entry accepts ONLY local files (optionally constrained to ``YUEYING_MANAGED_DIR``),
-ignores ``YUEYING_COOKIES_FROM_BROWSER`` / cookie arguments, rejects URLs outright and
-never falls back to URL downloading.  The standalone ``yueying`` CLI keeps its URL
+This entry accepts ONLY local files (optionally constrained to ``KINOLENS_MANAGED_DIR``),
+ignores ``KINOLENS_COOKIES_FROM_BROWSER`` / cookie arguments, rejects URLs outright and
+never falls back to URL downloading.  The standalone ``kinolens`` CLI keeps its URL
 support unchanged.
 """
 from __future__ import annotations
@@ -17,11 +17,11 @@ def _is_url(s: str) -> bool:
 
 
 def local_only_enabled() -> bool:
-    return (os.environ.get("YUEYING_LOCAL_ONLY") or "").strip() == "1"
+    return (os.environ.get("KINOLENS_LOCAL_ONLY") or "").strip() == "1"
 
 
 def managed_root(root=None) -> Path | None:
-    raw = root if root is not None else (os.environ.get("YUEYING_MANAGED_DIR") or "").strip()
+    raw = root if root is not None else (os.environ.get("KINOLENS_MANAGED_DIR") or "").strip()
     if not raw:
         return None
     return Path(os.path.expanduser(str(raw))).resolve()
@@ -43,13 +43,13 @@ def validate_managed_local(path: str, root=None) -> str:
         try:
             resolved.relative_to(base)
         except ValueError:
-            raise ValueError(f"文件不在受管目录内（YUEYING_MANAGED_DIR={base}）：{resolved}") from None
+            raise ValueError(f"文件不在受管目录内（KINOLENS_MANAGED_DIR={base}）：{resolved}") from None
     return str(resolved)
 
 
 def main(argv=None) -> int:
-    """Console-script entry (``yueying-local``): same options as the CLI, local-only enforced."""
-    os.environ["YUEYING_LOCAL_ONLY"] = "1"
+    """Console-script entry (``kinolens-local``): same options as the CLI, local-only enforced."""
+    os.environ["KINOLENS_LOCAL_ONLY"] = "1"
     from . import cli
     args = list(sys.argv[1:] if argv is None else argv)
     if "--local-only" not in args:

@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from yueying import ffm
+from kinolens import ffm
 from .policy import Failure, require, number
 
 HANDOFF = "HANDOFF_REJECTED"
@@ -124,7 +124,7 @@ def signature(path):
 
 
 def run(cmd, root, check, timeout=120):
-    from yueying.mcp_server import _kill_tree, _NO_WINDOW
+    from kinolens.mcp_server import _kill_tree, _NO_WINDOW
     check()
     try:
         p = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

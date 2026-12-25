@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "阅影 · 视频研究助手（实验）",
+  "name": "KinoLens（影镜）· Agent 视频桥",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
   "permissions": [

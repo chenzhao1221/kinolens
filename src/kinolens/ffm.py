@@ -28,7 +28,7 @@ def run(args, check=True, timeout=None) -> subprocess.CompletedProcess:
     timeout: seconds; on expiry the child is killed and MediaError is raised.
     Never inherits stdin, never opens a console window (Windows).
     """
-    if os.getenv("YUEYING_BRIDGE_INPUT") == "1" and "-i" in args:
+    if os.getenv("KINOLENS_BRIDGE_INPUT") == "1" and "-i" in args:
         i = args.index("-i")
         args = [*args[:i], "-protocol_whitelist", "file", *args[i:]]
     cmd = [ffmpeg_exe(), "-hide_banner", "-nostdin", "-y", *[str(a) for a in args]]

@@ -3,7 +3,7 @@ import json
 import re
 from pathlib import Path
 
-import yueying
+import kinolens
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,20 +25,20 @@ def _json(rel: str) -> dict:
 
 
 def test_pyproject_matches_package_version():
-    assert _pyproject_version() == yueying.__version__
+    assert _pyproject_version() == kinolens.__version__
 
 
 def test_local_mcp_config():
     for file in ("server.json", ".mcp.json"):
-        server = _json(file)["mcpServers"]["yueying"]
-        assert server["command"] == "yueying-mcp"
-        assert server["env"]["YUEYING_DEVICE"] == "auto"
+        server = _json(file)["mcpServers"]["kinolens"]
+        assert server["command"] == "kinolens-mcp"
+        assert server["env"]["KINOLENS_DEVICE"] == "auto"
 
 
 def test_plugin_manifest_matches_package_version():
     plugin = _json(".claude-plugin/plugin.json")
-    assert plugin["name"] == "yueying"
-    assert plugin["version"] == yueying.__version__
+    assert plugin["name"] == "kinolens"
+    assert plugin["version"] == kinolens.__version__
 
 
 def test_install_cmd_prints_valid_json():
@@ -56,7 +56,7 @@ def test_install_cmd_prints_valid_json():
     end = next(i for i, l in enumerate(lines) if l.startswith("echo   Cursor"))
     body = lines[start:end]
     assert any('MCP_JSON=%MCP_EXE:' in l for l in body)
-    venv = r"C:\Users\Some One\AppData\Local\yueying\venv"
+    venv = r"C:\Users\Some One\AppData\Local\kinolens\venv"
     script = "\r\n".join(["@echo off", f'set "VENV={venv}"', *body, ""])
     with tempfile.TemporaryDirectory() as d:
         cmd = Path(d) / "probe.cmd"
@@ -65,7 +65,7 @@ def test_install_cmd_prints_valid_json():
     assert r.returncode == 0, r.stdout + r.stderr
     block = r.stdout[r.stdout.index("{"): r.stdout.rindex("}") + 1]
     cfg = json.loads(block)
-    command = cfg["mcpServers"]["yueying"]["command"]
-    assert command.endswith("/Scripts/yueying-mcp.exe") and "\\" not in command, command
+    command = cfg["mcpServers"]["kinolens"]["command"]
+    assert command.endswith("/Scripts/kinolens-mcp.exe") and "\\" not in command, command
     assert command.startswith("C:/Users/Some One/")
-    assert cfg["mcpServers"]["yueying"]["env"] == {"PYTHONUTF8": "1"}
+    assert cfg["mcpServers"]["kinolens"]["env"] == {"PYTHONUTF8": "1"}

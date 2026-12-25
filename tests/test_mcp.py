@@ -1,7 +1,7 @@
-"""End-to-end tests for the yueying MCP server.
+"""End-to-end tests for the kinolens MCP server.
 
 * in-memory Client: tool schemas / annotations / ERROR texts (no child process)
-* stdio round-trip: a real `python -m yueying.mcp_server` child, watch_video on test.mp4 (mode=frames, no ASR),
+* stdio round-trip: a real `python -m kinolens.mcp_server` child, watch_video on test.mp4 (mode=frames, no ASR),
   cache hit, read tools, images, progress notifications, clean wire and clean stderr
 * refresh kills a running job (in-memory)
 * opt-in ASR round-trip on test_zh.mp4 (`pytest -m asr`)
@@ -18,7 +18,7 @@ import pytest
 from mcp import Client, ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
-from yueying import mcp_server as S
+from kinolens import mcp_server as S
 
 pytestmark = pytest.mark.anyio
 
@@ -60,7 +60,7 @@ async def test_in_memory_schema():
             assert t.description and "already-watched" in t.description or t.name in ("watch_video", "list_videos")
             assert t.output_schema is None, t.name                    # structured_output=False
         assert c.instructions == S.INSTRUCTIONS
-        assert c.server_info.name == "yueying" and c.server_info.version == S.__version__
+        assert c.server_info.name == "kinolens" and c.server_info.version == S.__version__
 
 
 async def test_in_memory_error_texts(tmp_path):
@@ -123,8 +123,8 @@ async def test_in_memory_read_tools_on_reference(REF_ZH, out_root):
 # --------------------------------------------------------------------------- stdio round-trip
 def _server_params(root: Path) -> StdioServerParameters:
     env = dict(os.environ)
-    env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "YUEYING_OUT_DIR": str(root)})
-    return StdioServerParameters(command=sys.executable, args=["-m", "yueying.mcp_server"], env=env,
+    env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "KINOLENS_OUT_DIR": str(root)})
+    return StdioServerParameters(command=sys.executable, args=["-m", "kinolens.mcp_server"], env=env,
                                  cwd=str(root.parent))
 
 
@@ -140,7 +140,7 @@ async def test_stdio_roundtrip(TEST_MP4, out_root, tmp_path, caplog):
         async with stdio_client(_server_params(out_root), errlog=errlog) as (r, w):
             async with ClientSession(r, w, read_timeout_seconds=600) as s:
                 init = await s.initialize()
-                assert init.server_info.name == "yueying"
+                assert init.server_info.name == "kinolens"
                 assert init.instructions == S.INSTRUCTIONS
                 tools = (await s.list_tools()).tools
                 assert {t.name for t in tools} == TOOLS

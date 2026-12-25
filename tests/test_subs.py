@@ -1,5 +1,5 @@
 """字幕解析：YouTube 滚动式自动字幕不能重复，普通 srt/vtt 的多行不能被吃掉。"""
-from yueying import subs
+from kinolens import subs
 
 # 真实的 YouTube 自动字幕片段（每条 cue 把上一行带下来，新词带内嵌时间标签）
 ROLLING_VTT = """WEBVTT

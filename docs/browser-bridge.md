@@ -4,19 +4,19 @@
 
 ## 1. 准备
 
-需要 Windows、Edge 或 Chrome（内核 116 以上），以及[本地安装版阅影](../README.md)。基础包已包含 CPU 转写、PyAV、FFmpeg 和 Windows 桥接。设备和模型都默认 `auto`，可选 CUDA 或 Vulkan。无需另装 ffprobe 或第三方嗅探扩展。
+需要 Windows、Edge 或 Chrome（内核 116 以上），以及[本地安装版 KinoLens（影镜）](../README.md)。基础包已包含 CPU 转写、PyAV、FFmpeg 和 Windows 桥接。设备和模型都默认 `auto`，可选 CUDA 或 Vulkan。无需另装 ffprobe 或第三方嗅探扩展。
 
 在 PowerShell 选择自己的安装方式，后续命令在同一窗口运行。
 
 ~~~powershell
 # 双击 install.cmd 安装
-$bridge = "$env:LOCALAPPDATA\yueying\bin\yueying-bridge.cmd"
+$bridge = "$env:LOCALAPPDATA\kinolens\bin\kinolens-bridge.cmd"
 
 # 如果使用项目的 .venv，改用下面这一行
-# $bridge = ".\.venv\Scripts\yueying-bridge.exe"
+# $bridge = ".\.venv\Scripts\kinolens-bridge.exe"
 ~~~
 
-激活虚拟环境后也可以直接使用 `yueying-bridge`。源码用户可直接调用 `.\scripts\Bridge.ps1`，脚本查找已激活的环境、项目 `.venv`、一键安装环境、旧环境和 PATH 上的入口。用 `-Python` 可明确指定解释器。
+激活虚拟环境后也可以直接使用 `kinolens-bridge`。源码用户可直接调用 `.\scripts\Bridge.ps1`，脚本查找已激活的环境、项目 `.venv`、一键安装环境、旧环境和 PATH 上的入口。用 `-Python` 可明确指定解释器。
 
 ## 2. 安装和自检
 
@@ -26,7 +26,7 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 ~~~
 
 1. 打开 `edge://extensions` 或 `chrome://extensions`，启用开发人员模式，点击“加载解压缩的扩展”，选择刚才打印的目录。两个浏览器可加载同一份文件。
-2. 保持浏览器打开，停止该浏览器正在运行的阅影 MCP。运行下面两条命令。
+2. 保持浏览器打开，停止该浏览器正在运行的 KinoLens（影镜）MCP。运行下面两条命令。
 
 ~~~powershell
 & $bridge Install -Browser $browser
@@ -43,18 +43,18 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 
 可选 `-ExtensionId` 指定实际扩展 ID，`-Workspace` 指定工作区，`-HostExe` 覆盖所选浏览器对应的宿主。重新安装保留未指定的工作区及偏好。`-FFprobe` 为旧参数，新版本忽略。
 
-**从旧版升级**时，先用本版重装 Python 包并运行 Prepare。旧版无固定公钥，扩展 ID 可能改变，请在扩展页移除旧版阅影、重新加载生成的目录，分别执行 Install 和 Check。之后常规更新只需 Prepare 并在各浏览器刷新扩展。Edge 保留原配置和缓存，Chrome 使用独立配置，旧的共享配置不会自动复制到 Chrome。
+**从旧版升级**时，先用本版重装 Python 包并运行 Prepare。旧版无固定公钥，扩展 ID 可能改变，请在扩展页移除旧版扩展、重新加载生成的目录，分别执行 Install 和 Check。之后常规更新只需 Prepare 并在各浏览器刷新扩展。Edge 保留原配置和缓存，Chrome 使用独立配置，旧的共享配置不会自动复制到 Chrome。
 
 ## 3. 配置和偏好
 
 | 浏览器 | 目录（相对于用户主目录） | 宿主 |
 |---|---|---|
-| Edge | `.yueying-bridge` | `yueying-host.exe` |
-| Chrome | `.yueying-bridge/chrome` | `yueying-host-chrome.exe` |
+| Edge | `.kinolens-bridge` | `kinolens-host.exe` |
+| Chrome | `.kinolens-bridge/chrome` | `kinolens-host-chrome.exe` |
 
-每个目录都有自己的 `config.json`、`com.yueying.bridge.json`、日志和默认缓存。当前用户的 Native Messaging 注册分别位于 Microsoft Edge 和 Google Chrome 对应的注册表项下。每个浏览器可运行一个桥接实例，同一浏览器重复启动会报 `BRIDGE_BUSY`。
+每个目录都有自己的 `config.json`、`com.kinolens.bridge.json`、日志和默认缓存。当前用户的 Native Messaging 注册分别位于 Microsoft Edge 和 Google Chrome 对应的注册表项下。每个浏览器可运行一个桥接实例，同一浏览器重复启动会报 `BRIDGE_BUSY`。
 
-普通配置命令默认管理 Edge。要管理 Chrome，在同一 PowerShell 窗口先执行 `$env:YUEYING_BRIDGE_BROWSER = "Chrome"`。切回 Edge 时设为 `"Edge"`。
+普通配置命令默认管理 Edge。要管理 Chrome，在同一 PowerShell 窗口先执行 `$env:KINOLENS_BRIDGE_BROWSER = "Chrome"`。切回 Edge 时设为 `"Edge"`。
 
 偏好存储在现有 `config.json`。旧配置缺省字段使用下表默认值，显式值继续保留。
 
@@ -75,7 +75,7 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 
 ### 3.1 用自然语言管理
 
-安装并通过检测后，Agent 执行 `yueying config offer`，根据 `ask_user` 在首次完成回复里集中询问一次。可回复“全部默认”，也可说“以后优先本地，结果保留十天，禁止整片上传”。主动查看、修改、恢复用 `config show`、`config set`、`config reset`。命令输出含最终值和本次变更的重启提示。完整例子见 [首次配置与权限](05-skill-preferences.md)。
+安装并通过检测后，Agent 执行 `kinolens config offer`，根据 `ask_user` 在首次完成回复里集中询问一次。可回复“全部默认”，也可说“以后优先本地，结果保留十天，禁止整片上传”。主动查看、修改、恢复用 `config show`、`config set`、`config reset`。命令输出含最终值和本次变更的重启提示。运行 `kinolens config --help` 可查看各参数的完整示例。
 
 浏览器工作区不同于 浏览器下载目录、模型目录及普通 MCP 输出。切换目录不会搬运或清理旧目录，旧缓存也不再由新目录的清理机制管理。不要把含私人文件的目录当作专用工作区。
 
@@ -83,24 +83,24 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 
 - 更新源码后，非开发安装要在同一环境重新执行 `python -m pip install .`。更新扩展文件后执行 Prepare，并在使用它的每个浏览器中刷新。
 - 如果安装前浏览器已启动，宿主未连接时可先刷新扩展，再执行 Check。核对扩展 ID、下载目录以及客户端选择的浏览器是否一致。
-- 重新安装后仍无法转写，先在相同环境运行 `yueying mcp --setup`，核对模型和设备。显式指定 `vulkan` 或 `cuda` 时不会回退。
+- 重新安装后仍无法转写，先在相同环境运行 `kinolens mcp --setup`，核对模型和设备。显式指定 `vulkan` 或 `cuda` 时不会回退。
 
 ## 5. MCP 客户端示例
 
-只保留需要的服务。若客户端找不到命令，请用 `yueying mcp --setup` 输出的 `yueying-mcp` 绝对路径替换下面的 command。使用一键安装时，该文件位于 `%LOCALAPPDATA%\yueying\venv\Scripts\yueying-mcp.exe`，需填展开后的实际路径。JSON 路径可以使用正斜杠。
+只保留需要的服务。若客户端找不到命令，请用 `kinolens mcp --setup` 输出的 `kinolens-mcp` 绝对路径替换下面的 command。使用一键安装时，该文件位于 `%LOCALAPPDATA%\kinolens\venv\Scripts\kinolens-mcp.exe`，需填展开后的实际路径。JSON 路径可以使用正斜杠。
 
 ~~~json
 {
   "mcpServers": {
-    "yueying-edge": {
-      "command": "yueying-mcp",
+    "kinolens-edge": {
+      "command": "kinolens-mcp",
       "args": ["--browser"],
-      "env": { "YUEYING_BRIDGE_BROWSER": "Edge", "YUEYING_DEVICE": "auto", "YUEYING_MODEL": "auto", "PYTHONUTF8": "1" }
+      "env": { "KINOLENS_BRIDGE_BROWSER": "Edge", "KINOLENS_DEVICE": "auto", "KINOLENS_MODEL": "auto", "PYTHONUTF8": "1" }
     },
-    "yueying-chrome": {
-      "command": "yueying-mcp",
+    "kinolens-chrome": {
+      "command": "kinolens-mcp",
       "args": ["--browser"],
-      "env": { "YUEYING_BRIDGE_BROWSER": "Chrome", "YUEYING_DEVICE": "auto", "YUEYING_MODEL": "auto", "PYTHONUTF8": "1" }
+      "env": { "KINOLENS_BRIDGE_BROWSER": "Chrome", "KINOLENS_DEVICE": "auto", "KINOLENS_MODEL": "auto", "PYTHONUTF8": "1" }
     }
   }
 }
@@ -112,7 +112,7 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 
 ## 7. 浏览器模式 MCP 工具
 
-浏览器模式默认注册五个工具，明确允许导出后增加 `export_media`。定义在 `src/yueying/bridge/tools.py`。所有工具的输入 schema 都是 `additionalProperties: false`，传入未定义的参数（例如请求头）会返回 `INVALID_ARGUMENT`。
+浏览器模式默认注册五个工具，明确允许导出后增加 `export_media`。定义在 `src/kinolens/bridge/tools.py`。所有工具的输入 schema 都是 `additionalProperties: false`，传入未定义的参数（例如请求头）会返回 `INVALID_ARGUMENT`。
 
 工具出错时返回 `isError: true`，内容是一段 JSON：
 
@@ -131,7 +131,7 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 
 返回：`{"job_id": "<36 位任务 ID>", "state": "QUEUED"}`。命中已有任务或缓存时，返回那个任务当前的 `job_id` 和 `state`。
 
-接受的地址（`src/yueying/bridge/policy.py` 的 `page()`）：
+接受的地址（`src/kinolens/bridge/policy.py` 的 `page()`）：
 
 | 输入 | 规范化结果 | 缓存 key |
 |---|---|---|
@@ -184,7 +184,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 - `SNIFFING`：等待页面并确认目标媒体，最长约 25 秒。
 - `DOWNLOADING`：浏览器内取回媒体（直接文件或 HLS 分块）。
 - `VERIFYING`：本地接管文件，PyAV 探测、必要时无损封装、三点解码。
-- `INDEXING`：阅影本地转写并生成索引。
+- `INDEXING`：KinoLens（影镜）本地转写并生成索引。
 - 终态：`READY`、`FAILED`、`CANCELED`。
 
 只有明确的暂时性网络错误 `NETWORK_TEMPORARY` 会自动重试一次（`attempt` 变为 2）。
@@ -239,7 +239,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 ### 7.7 可选的 export_media
 
-仅在用户明确开启 `allow_media_export` 并重启后可见。**开启不代表授权保存每个视频**。每次必须由用户明确要求导出特定任务，并有权保存该内容。调用时传 `job_id`、`directory`（工作区和桥接下载暂存区之外的已有本地绝对目录）、`confirm: true`。成功返回 `job_id` 和 `path`，文件名为 `yueying-<任务ID>` 加原片扩展名。同名不覆盖，不续期，不自动重新获取，不纳入缓存回收。关闭后旧进程也会拒绝新导出，重启后从工具列表移除。不要自动批准此工具。
+仅在用户明确开启 `allow_media_export` 并重启后可见。**开启不代表授权保存每个视频**。每次必须由用户明确要求导出特定任务，并有权保存该内容。调用时传 `job_id`、`directory`（工作区和桥接下载暂存区之外的已有本地绝对目录）、`confirm: true`。成功返回 `job_id` 和 `path`，文件名为 `kinolens-<任务ID>` 加原片扩展名。同名不覆盖，不续期，不自动重新获取，不纳入缓存回收。关闭后旧进程也会拒绝新导出，重启后从工具列表移除。不要自动批准此工具。
 
 ### 7.8 典型调用流程
 
@@ -251,7 +251,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 ## 8. 已实测站点与边界
 
-以下结论来自日常 Edge 的真实网站实测，详见 [03 真机适配与验收报告](03-handoff.md) 第 8.4 节。
+以下结论来自日常 Edge 的真实网站实测。
 
 | 站点 / 页面 | 真机结论 | 说明 |
 |---|---|---|
@@ -277,7 +277,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 - **Cookie 与签名直链不出浏览器。** 扩展的媒体请求不携带凭证（`credentials: "omit"`），不读取请求头中的 Cookie 或 Authorization。交给 `downloads.download` 的只是本扩展生成的 Blob 地址，签名地址不会进入下载记录。
 - **持久化内容不含媒体地址。** 扩展写入 `storage.local` 的任务记录只有 `job_id`、`attempt`、`tabId`、下载 ID、截止时间、状态和规则 ID，不含页面地址或媒体地址。观测到的媒体地址只保存在内存中。
-- **诊断信息脱敏。** 扩展上报的 `DIAG` 只包含域名、路径前缀、播放器状态和错误码，写入 `%USERPROFILE%\.yueying-bridge\logs\bridge-diag.jsonl`，不通过 MCP 工具返回。
+- **诊断信息脱敏。** 扩展上报的 `DIAG` 只包含域名、路径前缀、播放器状态和错误码，写入 `%USERPROFILE%\.kinolens-bridge\logs\bridge-diag.jsonl`，不通过 MCP 工具返回。
 - **下载目录**：扩展把文件保存到 `<下载目录>\agent-video-bridge\<job_id>\`。Python 侧接管后移入工作区；跨盘复制时会删除源文件，并在目录为空时删除该任务目录。
 - **工作区**：任务位于 `<工作区>\jobs\<job_id>\`。失败或取消时，`clean()` 删除已知产物，包括 `stream.ts`、`stream.mp4`、`source.part.mp4` 以及索引目录中的 `audio.wav` 等中间文件。
 - **原片回收**：只清理浏览器任务目录内的受管原片，默认 30 分钟。到期即停止提供新帧，在下一次清理时删除文件。工作线程空闲时每 60 秒检查一次，服务关闭期间到期的文件在下次启动时检查。用户自行提供的本地文件不参与。
@@ -288,14 +288,14 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 ## 10. 卸载与清理
 
 1. 停止浏览器模式 MCP。
-2. 在所选浏览器的扩展页（`edge://extensions` 或 `chrome://extensions`）移除「阅影 · 视频研究助手（实验）」。
+2. 在所选浏览器的扩展页（`edge://extensions` 或 `chrome://extensions`）移除「KinoLens（影镜）· Agent 视频桥」。
 3. 执行（Chrome 加 `-Browser Chrome`）：
 
 ~~~powershell
 & $bridge Uninstall -Browser $browser
 ~~~
 
-`Uninstall` 只在所选浏览器对应的注册表键指向本项目清单时删除该注册，不触碰另一个浏览器下的注册项；若另一个浏览器仍注册到本项目清单则保留宿主清单，否则一并删除。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存（对应浏览器目录的 `cache`）和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。
+`Uninstall` 只在所选浏览器对应的注册表键指向本项目清单时删除该注册，不触碰另一个浏览器下的注册项；若另一个浏览器仍注册到本项目清单则保留宿主清单，否则一并删除。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存（对应浏览器目录的 `cache`）和解压扩展目录 `%USERPROFILE%\.kinolens-bridge\extension` 会保留，便于核对后手动删除。
 
 ## 11. 常见故障排查
 
@@ -314,7 +314,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `QUOTA_EXCEEDED` | 媒体超过 `limit`，或工作区容量不足且无法回收 | 换更短的视频，或调整 `limit` / `capacity` 后重启 MCP |
 | `FAILED_INTEGRITY_CHECK` | 文件不完整、音画不同步、无法解码，或时长与页面不符 | 重新提交；若持续出现，查看诊断日志 |
 | `UNSUPPORTED_STREAM_TYPE` | 加密、DRM、直播或复杂 HLS 清单 | 当前不支持 |
-| `INDEX_FAILED` | 本地模型或设备问题 | 检查本机转写后端、模型和 `YUEYING_DEVICE` |
+| `INDEX_FAILED` | 本地模型或设备问题 | 检查本机转写后端、模型和 `KINOLENS_DEVICE` |
 | `INTERRUPTED_BROWSER_CLOSED` | 浏览器或 Native Host 连接中断 | 重新打开所选浏览器 后重新提交 |
 | `EXPORT_DISABLED` | 导出权限已关闭或工作区已变更 | 核对设置，重启浏览器 MCP |
 | `EXPORT_FAILED` | 目标目录不合规、文件同名或写入失败 | 选择工作区外可写的本地目录，不覆盖已有文件 |
@@ -326,7 +326,5 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 ## 12. 相关文档
 
-- [04 媒体生命周期](04-media-lifecycle.md) 记录兼容策略和测试结果。
 - [开发与架构文档](development.md)：模块划分、数据流、边界约束、调试与回归。
-- [03 真机适配与验收报告](03-handoff.md)：真机样本、耗时、根因与提交记录。
-- [02 验收和交接](02-handoff.md)：早期隔离 Edge 阶段的交接记录。
+- [隐私说明](privacy.md)：本地处理、输出目录与数据去向。

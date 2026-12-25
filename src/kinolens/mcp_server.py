@@ -1,11 +1,11 @@
-"""MCP server (stdio): six tools that let an AI host watch videos through the yueying pipeline.
+"""MCP server (stdio): six tools that let an AI host watch videos through the kinolens pipeline.
 
-Design (docs/dev/SPEC-mcp-0.2.0.md, sections 4-8):
+Design notes:
 
-* All pipeline work runs in a CHILD process ``python -m yueying.cli <src> --out <entry> --json ...``;
+* All pipeline work runs in a CHILD process ``python -m kinolens.cli <src> --out <entry> --json ...``;
   this process never imports yt_dlp / faster_whisper / ctranslate2 / torch and never print()s
   (stdout is the JSON-RPC wire).
-* Results are cached per source under ``$YUEYING_OUT_DIR`` (default ``~/yueying_out``) in
+* Results are cached per source under ``$KINOLENS_OUT_DIR`` (default ``~/kinolens_out``) in
   ``<slug40>-<key8>/``; ``watch_video`` is idempotent and long-polls a running job.
 * Progress is parsed from the CLI's (load-bearing, Chinese) log lines - see ``_parse_line``.
 """
@@ -36,11 +36,11 @@ from pydantic import Field  # noqa: E402
 from mcp.server.mcpserver import Context, Image, MCPServer  # noqa: E402
 from mcp.types import ToolAnnotations  # noqa: E402
 
-from yueying import __version__, managed, models, query, store  # noqa: E402
+from kinolens import __version__, managed, models, query, store  # noqa: E402
 
-_LOCAL_ONLY = False      # set by `yueying mcp --local-only` or env YUEYING_LOCAL_ONLY=1
+_LOCAL_ONLY = False      # set by `kinolens mcp --local-only` or env KINOLENS_LOCAL_ONLY=1
 
-logger = logging.getLogger("yueying.mcp")
+logger = logging.getLogger("kinolens")
 _query = query      # tool parameters named `query` / `time` shadow these modules inside the tools
 _time = time
 
@@ -48,7 +48,7 @@ _WIN = sys.platform == "win32"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if _WIN else 0
 
 INSTRUCTIONS = (
-    "yueying lets you watch videos offline. Workflow: call watch_video with an absolute file path or a "
+    "kinolens (KinoLens（影镜）) lets you watch videos offline. Workflow: call watch_video with an absolute file path or a "
     "video URL. If the reply starts with RUNNING, call watch_video again with the same video to keep "
     "waiting (it resumes the same job; never start a different video meanwhile). Answer from the "
     "transcript in the reply; use get_transcript for time ranges, search_transcript to find where "
@@ -78,7 +78,7 @@ async def lifespan(server):
         sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
     with contextlib.suppress(OSError):
         store.out_root().mkdir(parents=True, exist_ok=True)
-    logger.info("yueying %s MCP server ready; output root %s", __version__, store.out_root())
+    logger.info("kinolens %s MCP server ready; output root %s", __version__, store.out_root())
     try:
         yield
     finally:
@@ -87,7 +87,7 @@ async def lifespan(server):
                 job.kill("server shutdown")
 
 
-mcp = MCPServer("yueying", title="Yueying – Let AI watch videos", version=__version__,
+mcp = MCPServer("kinolens", title="KinoLens（影镜）– Let AI watch videos", version=__version__,
                 instructions=INSTRUCTIONS, lifespan=lifespan)
 
 
@@ -100,16 +100,16 @@ def _env_number(name: str, default, cast):
     try:
         return cast(raw)
     except ValueError:
-        logger.warning("ignoring %s=%r (not a number); using %s", name, raw, default)
+        logger.warning("ignoring %s (bad value); using %s", name, default)
         return default
 
 
 JOBS: dict[str, "Job"] = {}                 # key8 -> live Job (process-local; done jobs are dropped)
 _DONE_ENTRIES: dict[str, Path] = {}          # key8 -> entry folder of jobs finished in this process
 _JOBS_LOCK = threading.Lock()
-_SLOT = threading.Semaphore(max(1, _env_number("YUEYING_MAX_JOBS", 1, int)))
+_SLOT = threading.Semaphore(max(1, _env_number("KINOLENS_MAX_JOBS", 1, int)))
 _FF = threading.Semaphore(2)                 # server-side ffmpeg (get_frame_at)
-JOB_TIMEOUT = max(60.0, _env_number("YUEYING_JOB_TIMEOUT", 7200.0, float))
+JOB_TIMEOUT = max(60.0, _env_number("KINOLENS_JOB_TIMEOUT", 7200.0, float))
 POLL_INTERVAL = 1.5
 
 _MESSAGES = {1: "downloading / reading file", 2: "looking for subtitles",
@@ -217,15 +217,15 @@ def _model_cache_status(model: str, device: str) -> tuple[bool, str]:
     if dev == "vulkan":
         hint = _vulkan_model_hint(model)
         try:
-            from yueying.vulkan import backend as vk
+            from kinolens.vulkan import backend as vk
             return vk.is_ready(model), hint
         except Exception:
             return False, hint
     if dev == "auto":
         try:
-            from yueying.vulkan import paths as vkpaths
+            from kinolens.vulkan import paths as vkpaths
             if vkpaths.cli_ready():
-                from yueying.vulkan import backend as vk
+                from kinolens.vulkan import backend as vk
                 hint = _vulkan_model_hint(model)
                 if model == "auto":
                     hint += " (Vulkan) / ~480 MB (CPU)"
@@ -291,9 +291,9 @@ def build_command(src: str, entry: Path, *, mode: str = "lean", language: str = 
                   frame_interval_seconds: float | None = None, cookies_from_browser: str | None = None) -> list[str]:
     local_only = _local_only()
     profile = "full" if mode in ("full", "frames") else "lean"
-    cmd = [sys.executable, "-m", "yueying.cli", src, "--out", str(entry), "--json",
-           "--ui-lang", os.environ.get("YUEYING_LANG") or "en",
-           "--model", model, "--device", os.environ.get("YUEYING_DEVICE") or "auto",
+    cmd = [sys.executable, "-m", "kinolens.cli", src, "--out", str(entry), "--json",
+           "--ui-lang", os.environ.get("KINOLENS_LANG") or "en",
+           "--model", model, "--device", os.environ.get("KINOLENS_DEVICE") or "auto",
            "--profile", profile]
     if language and language != "auto":
         cmd += ["--lang", language]
@@ -307,7 +307,7 @@ def build_command(src: str, entry: Path, *, mode: str = "lean", language: str = 
         cmd += ["--cookies-from-browser", cookies_from_browser]
     if local_only:
         cmd.append("--local-only")
-    if os.environ.get("YUEYING_KEEP_SOURCE") == "1":
+    if os.environ.get("KINOLENS_KEEP_SOURCE") == "1":
         cmd.append("--keep")
     return cmd
 
@@ -336,7 +336,7 @@ class Job:
         self._job_handle = None
         self._lock = threading.Lock()
         self.done_event = threading.Event()
-        self.thread = threading.Thread(target=self._run, name=f"yueying-job-{key}", daemon=True)
+        self.thread = threading.Thread(target=self._run, name=f"kinolens-job-{key}", daemon=True)
         self.thread.start()
 
     # ---- lifecycle
@@ -413,8 +413,8 @@ class Job:
                     logger.info("job %s: %s", self.key, subprocess.list2cmdline(self.cmd))
                 env = _child_env()
                 if self.options.get("browser"):
-                    env.pop("YUEYING_COOKIES_FROM_BROWSER", None)
-                    env.update(YUEYING_MANAGED_DIR=str(self.entry.parent), YUEYING_BRIDGE_INPUT="1")
+                    env.pop("KINOLENS_COOKIES_FROM_BROWSER", None)
+                    env.update(KINOLENS_MANAGED_DIR=str(self.entry.parent), KINOLENS_BRIDGE_INPUT="1")
                 proc = subprocess.Popen(self.cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                         errors="replace", env=env, **kwargs)
@@ -446,7 +446,7 @@ class Job:
                   and not self.kill_reason)
             if ok:
                 try:
-                    from yueying.report import load_manifest
+                    from kinolens.report import load_manifest
                     self.manifest = load_manifest(str(self.entry))
                 except Exception as e:
                     logger.error("job %s: manifest unreadable: %s", self.key, e)
@@ -509,7 +509,7 @@ def classify_error(lines, rc: int | None = None, kill_reason: str | None = None,
     tail40 = lines[-40:]
     text = "\n".join(tail40)
     if kill_reason == "timeout":
-        head = (f"ERROR: the job exceeded YUEYING_JOB_TIMEOUT ({int(JOB_TIMEOUT)} s) and was stopped. "
+        head = (f"ERROR: the job exceeded KINOLENS_JOB_TIMEOUT ({int(JOB_TIMEOUT)} s) and was stopped. "
                 f'Try mode="transcript", a smaller model, or a shorter video.')
     elif kill_reason:
         head = f"ERROR: this job was cancelled ({kill_reason}). Call watch_video again."
@@ -541,10 +541,10 @@ def classify_error(lines, rc: int | None = None, kill_reason: str | None = None,
             head = (f"ERROR: could not fetch this URL: {match_line}. Check the link, or update yt-dlp "
                     f"(python -m pip install -U yt-dlp).")
         elif cls == 4:
-            head = ('ERROR: could not download the Whisper speech model. Run "yueying mcp --setup" once with '
+            head = ('ERROR: could not download the Whisper speech model. Run "kinolens mcp --setup" once with '
                     'network access, or set HF_ENDPOINT=https://hf-mirror.com in the server env, or pass model="small".')
         elif cls == 5:
-            head = 'ERROR: GPU speech recognition failed. Retry with model="small", or set YUEYING_DEVICE=cpu in the server env.'
+            head = 'ERROR: GPU speech recognition failed. Retry with model="small", or set KINOLENS_DEVICE=cpu in the server env.'
         elif cls == 6:
             to = next((m.group(1) for ln in reversed(tail40) for m in [_RE_FFMPEG_TIMEOUT.search(ln)] if m), None)
             if to:
@@ -602,7 +602,7 @@ _ENTRY_NAME_RE = re.compile(r"-[0-9a-f]{8}$")
 def _is_entry_dir(entry: Path) -> bool:
     """True when `entry` is safe to rmtree as a whole: an auto-named `<slug>-<key8>` folder that is a direct
     child of the output root.  Anything else (a custom output_dir, even one placed under the root) only ever
-    loses the files yueying itself wrote there."""
+    loses the files kinolens itself wrote there."""
     try:
         rel = entry.resolve().relative_to(store.out_root().resolve())
     except (ValueError, OSError):
@@ -670,7 +670,7 @@ def _clear_entry(entry: Path) -> None:
     """Delete cached results for a refresh without ever wiping an arbitrary user folder.
 
     Entries under the output root are removed whole, UNLESS the entry contains the user's
-    original local source file (then only files yueying wrote are removed).  Any other folder
+    original local source file (then only files kinolens wrote are removed).  Any other folder
     (custom output_dir) loses only the files its manifest lists, the pipeline's scratch
     files/folders and then-empty frames/ directories."""
     if not entry.exists():
@@ -678,7 +678,7 @@ def _clear_entry(entry: Path) -> None:
     if _is_entry_dir(entry) and not _user_source_inside(entry):
         _rmtree_retry(entry)
         return
-    logger.info("refresh: %s is outside the output root or holds the user's source; removing only yueying files", entry)
+    logger.info("refresh: %s is outside the output root or holds the user's source; removing only kinolens files", entry)
     victims: list[Path] = _manifest_files(entry)
     victims += [entry / n for n in _ENTRY_SCRATCH]
     for v in victims:
@@ -726,7 +726,7 @@ def _load_entry(video: str) -> tuple[Path, dict] | None:
             entry = done_entry
         else:
             return None
-    from yueying.report import load_manifest
+    from kinolens.report import load_manifest
     return entry, load_manifest(str(entry))
 
 
@@ -785,7 +785,7 @@ def _render_running(key: str, job: Job, attached: bool) -> str:
 
 
 def _render_foreign(key: str, entry: Path, marker: dict, since: float) -> str:
-    return (f"RUNNING video_id={key} · another yueying server process is processing this video "
+    return (f"RUNNING video_id={key} · another kinolens server process is processing this video "
             f"(pid {marker.get('pid')}, started {int(max(0, time.time() - float(marker.get('started') or time.time())))} s ago)\n"
             f"Folder: {entry}\n"
             "Call watch_video again with the same video to keep waiting; it will return the finished result "
@@ -852,7 +852,7 @@ async def watch_video(
     model: Annotated[Model, Field(description="Whisper model used only when the video has no subtitles. auto = large-v3-turbo on Vulkan/NVIDIA GPU, small on CPU")] = "auto",
     frame_interval_seconds: Annotated[float | None, Field(ge=0.5, le=120, description="Approximate seconds between keyframes; None = automatic by duration (2–20 s). Use 2 for code/slide-heavy screencasts")] = None,
     cookies_from_browser: Annotated[Browser | None, Field(description="Reuse a browser login for HD or member-only Bilibili / sign-in-gated YouTube. Close Chrome first on Windows")] = None,
-    output_dir: Annotated[str | None, Field(description="Absolute folder for the results; default $YUEYING_OUT_DIR/<name>-<id>")] = None,
+    output_dir: Annotated[str | None, Field(description="Absolute folder for the results; default $KINOLENS_OUT_DIR/<name>-<id>")] = None,
     refresh: Annotated[bool, Field(description="Discard cached results (and any running job) for this video and process it again")] = False,
     wait_seconds: Annotated[int, Field(ge=0, le=1500, description="How long this call may block before answering RUNNING. Keep 45 in Claude Desktop/Cursor (60 s client timeout); Claude Code/Cline may use up to 1500")] = 45,
     max_chars: Annotated[int, Field(ge=2000, le=100000, description="Maximum characters of transcript included in the reply")] = 12000,
@@ -875,7 +875,7 @@ async def _watch_video(video, ctx, mode, language, model, frame_interval_seconds
     local_only = _local_only()
     if store.is_url(src):
         if local_only:
-            return ("ERROR: this yueying server runs in managed-local mode and only accepts local files; "
+            return ("ERROR: this kinolens server runs in managed-local mode and only accepts local files; "
                     "URL downloads are disabled.")
     else:
         p = Path(src).expanduser()
@@ -888,12 +888,12 @@ async def _watch_video(video, ctx, mode, language, model, frame_interval_seconds
                 return f"ERROR: {e}"
         else:
             src = store.local_path(str(p))          # same normalisation as store.source_key / store.resolve
-    if model == "auto" and os.environ.get("YUEYING_MODEL"):
-        model = os.environ["YUEYING_MODEL"].strip() or "auto"
+    if model == "auto" and os.environ.get("KINOLENS_MODEL"):
+        model = os.environ["KINOLENS_MODEL"].strip() or "auto"
     if local_only:
         cookies_from_browser = None
-    elif not cookies_from_browser and os.environ.get("YUEYING_COOKIES_FROM_BROWSER"):
-        cookies_from_browser = os.environ["YUEYING_COOKIES_FROM_BROWSER"].strip() or None
+    elif not cookies_from_browser and os.environ.get("KINOLENS_COOKIES_FROM_BROWSER"):
+        cookies_from_browser = os.environ["KINOLENS_COOKIES_FROM_BROWSER"].strip() or None
 
     # 2. key / entry
     key = store.source_key(src)
@@ -925,7 +925,7 @@ async def _watch_video(video, ctx, mode, language, model, frame_interval_seconds
     # 4. cache hit
     elif manifest_path.is_file() and not _live_marker(entry):
         try:
-            from yueying.report import load_manifest
+            from kinolens.report import load_manifest
             manifest = load_manifest(str(entry))
         except Exception as e:
             logger.warning("unreadable manifest in %s: %s", entry, e)
@@ -945,10 +945,10 @@ async def _watch_video(video, ctx, mode, language, model, frame_interval_seconds
                 break
             if time.monotonic() >= deadline:
                 return _render_foreign(key, entry, marker, started)
-            await _report(ctx, 0.0, "another yueying server process is processing this video")
+            await _report(ctx, 0.0, "another kinolens server process is processing this video")
             await anyio.sleep(POLL_INTERVAL)
         if manifest_path.is_file():
-            from yueying.report import load_manifest
+            from kinolens.report import load_manifest
             manifest = load_manifest(str(entry))
             if _covers(manifest, mode):
                 return _done(manifest, True, None)
@@ -962,7 +962,7 @@ async def _watch_video(video, ctx, mode, language, model, frame_interval_seconds
             cmd = build_command(src, entry, mode=mode, language=language, model=model,
                                 frame_interval_seconds=frame_interval_seconds,
                                 cookies_from_browser=cookies_from_browser)
-            job = Job(key, src, entry, cmd, model=model, device=os.environ.get("YUEYING_DEVICE") or "auto",
+            job = Job(key, src, entry, cmd, model=model, device=os.environ.get("KINOLENS_DEVICE") or "auto",
                       options={"mode": mode, "language": language, "model": model,
                                "frame_interval_seconds": frame_interval_seconds})
             JOBS[key] = job
@@ -1230,7 +1230,7 @@ def get_frame_at(
         path, caption = None, ""
         src = _local_source(entry, m)
         if src:
-            from yueying import frames as fr
+            from kinolens import frames as fr
             out = entry / "frames" / "extra" / f"at_{fr.slug_time(t)}.jpg"
             if not out.is_file():
                 with _FF:
@@ -1272,7 +1272,7 @@ def get_frame_at(
 @mcp.tool(
     name="list_videos",
     description=(
-        "List videos already processed by yueying on this machine (newest first) and jobs currently running, "
+        "List videos already processed by kinolens on this machine (newest first) and jobs currently running, "
         "with video_id, title, duration, text source, date, folder and size. Use when the user refers to a "
         "video watched earlier, to get a video_id for the other tools, or to see how much disk space results "
         "use. Instant and read-only."
@@ -1328,7 +1328,7 @@ def _out(msg: str = "") -> None:
 
 def _ffmpeg_path() -> str:
     try:
-        from yueying import ffm
+        from kinolens import ffm
         return ffm.ffmpeg_exe()
     except Exception as e:
         return f"NOT FOUND ({e})"
@@ -1336,15 +1336,15 @@ def _ffmpeg_path() -> str:
 
 def _check_line() -> str:
     pyver = ".".join(str(x) for x in sys.version_info[:3])
-    return f"yueying-mcp {__version__} ok (python {pyver}, ffmpeg {_ffmpeg_path()})"
+    return f"kinolens-mcp {__version__} ok (python {pyver}, ffmpeg {_ffmpeg_path()})"
 
 
 def _launch_command() -> list[str]:
     """Always launch this installation. A package-name lookup may select upstream."""
-    cand = Path(sys.executable).parent / ("yueying-mcp.exe" if _WIN else "yueying-mcp")
+    cand = Path(sys.executable).parent / ("kinolens-mcp.exe" if _WIN else "kinolens-mcp")
     if cand.is_file():
         return [str(cand)]
-    return [sys.executable, "-m", "yueying", "mcp"]
+    return [sys.executable, "-m", "kinolens", "mcp"]
 
 
 def _run_child(args: list[str], *, passthrough: bool = False, timeout: float | None = None) -> subprocess.CompletedProcess:
@@ -1361,7 +1361,7 @@ def _setup(model: str) -> int:
     import tempfile
 
     root = store.out_root()
-    _out(f"yueying-mcp {__version__} setup")
+    _out(f"kinolens-mcp {__version__} setup")
     _out(f"  python : {sys.executable}")
     _out(f"  ffmpeg : {_ffmpeg_path()}")
     with contextlib.suppress(OSError):
@@ -1369,9 +1369,9 @@ def _setup(model: str) -> int:
     _out(f"  output : {root}")
     _out("")
 
-    device = os.environ.get("YUEYING_DEVICE") or "auto"
+    device = os.environ.get("KINOLENS_DEVICE") or "auto"
     _out(f"[1/4] GPU probe (device={device})")
-    probe = ("import sys; from yueying import asr; asr._add_cuda_dlls(); d, c = asr.pick_device(sys.argv[1]); "
+    probe = ("import sys; from kinolens import asr; asr._add_cuda_dlls(); d, c = asr.pick_device(sys.argv[1]); "
              "print(d + ' ' + c)")
     try:
         r = _run_child([sys.executable, "-c", probe, device], timeout=300)
@@ -1389,8 +1389,8 @@ def _setup(model: str) -> int:
     resolved = models.resolve_model(model, dev)
     cached, hint = _model_cache_status(model, dev)
     _out(f"[2/4] speech model {resolved}" + (" (already cached)" if cached else f" (download {hint})"))
-    result_file = Path(tempfile.mkdtemp(prefix="yueying_setup_")) / "model.json"
-    dl = ("import json, sys; from yueying.asr import prepare_model; r = prepare_model(sys.argv[1], sys.argv[2]); "
+    result_file = Path(tempfile.mkdtemp(prefix="kinolens_setup_")) / "model.json"
+    dl = ("import json, sys; from kinolens.asr import prepare_model; r = prepare_model(sys.argv[1], sys.argv[2]); "
           "open(sys.argv[3], 'w', encoding='utf-8').write(json.dumps(r))")
     rc = 1
     try:
@@ -1408,9 +1408,9 @@ def _setup(model: str) -> int:
         shutil.rmtree(result_file.parent, ignore_errors=True)
 
     _out("[3/4] smoke test (2 s synthetic clip through the pipeline, no speech recognition)")
-    tmp = Path(tempfile.mkdtemp(prefix="yueying_smoke_"))
+    tmp = Path(tempfile.mkdtemp(prefix="kinolens_smoke_"))
     try:
-        from yueying import ffm
+        from kinolens import ffm
         clip = tmp / "setup.mp4"
         p = ffm.run(["-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=10", "-f", "lavfi",
                      "-i", "sine=frequency=440:duration=2", "-shortest", "-pix_fmt", "yuv420p", str(clip)],
@@ -1418,7 +1418,7 @@ def _setup(model: str) -> int:
         if p.returncode != 0 or not clip.is_file():
             _out("  smoke test skipped: lavfi not available")
         else:
-            r = _run_child([sys.executable, "-m", "yueying.cli", str(clip), "--no-asr", "--out", str(tmp / "out")],
+            r = _run_child([sys.executable, "-m", "kinolens.cli", str(clip), "--no-asr", "--out", str(tmp / "out")],
                            timeout=600)
             if r.returncode == 0 and (tmp / "out" / "manifest.json").is_file():
                 _out("  smoke test passed")
@@ -1432,8 +1432,8 @@ def _setup(model: str) -> int:
     _out("[4/4] client configuration")
     cmd = _launch_command()
     env = {"PYTHONUTF8": "1"}
-    desktop = {"mcpServers": {"yueying": {"command": cmd[0], "args": cmd[1:], "env": env}}}
-    cline = {"mcpServers": {"yueying": {"command": cmd[0], "args": cmd[1:], "env": env, "timeout": 1800,
+    desktop = {"mcpServers": {"kinolens": {"command": cmd[0], "args": cmd[1:], "env": env}}}
+    cline = {"mcpServers": {"kinolens": {"command": cmd[0], "args": cmd[1:], "env": env, "timeout": 1800,
                                          "autoApprove": ["get_transcript", "search_transcript", "get_frames",
                                                          "get_frame_at", "list_videos"]}}}
     _out("")
@@ -1444,7 +1444,7 @@ def _setup(model: str) -> int:
     _out(json.dumps(cline, indent=2))
     _out("")
     _out("Claude Code:")
-    _out("  claude mcp add --transport stdio --scope user yueying --env PYTHONUTF8=1 -- " + subprocess.list2cmdline(cmd))
+    _out("  claude mcp add --transport stdio --scope user kinolens --env PYTHONUTF8=1 -- " + subprocess.list2cmdline(cmd))
     _out("")
     _out(_check_line())
     return 0 if rc == 0 else 1
@@ -1453,16 +1453,16 @@ def _setup(model: str) -> int:
 def main(argv=None) -> int:
     import argparse
 
-    ap = argparse.ArgumentParser(prog="yueying mcp", add_help=True,
-                                 description="yueying MCP server (stdio). Without options it serves on stdin/stdout.")
+    ap = argparse.ArgumentParser(prog="kinolens mcp", add_help=True,
+                                 description="kinolens MCP server (stdio). Without options it serves on stdin/stdout.")
     ap.add_argument("--check", action="store_true", help="print a one-line self-check to stderr and exit 0")
     ap.add_argument("--version", action="store_true", help="print the version and exit")
     ap.add_argument("--setup", action="store_true",
                     help="probe the GPU, download the speech model, run a smoke test and print client config JSON")
     ap.add_argument("--local-only", action="store_true",
-                    help="managed-local mode: accept only local files (optional YUEYING_MANAGED_DIR root), "
+                    help="managed-local mode: accept only local files (optional KINOLENS_MANAGED_DIR root), "
                          "ignore cookies and reject URLs")
-    ap.add_argument("--model", default=os.environ.get("YUEYING_MODEL") or "auto", choices=list(models.MODEL_NAMES),
+    ap.add_argument("--model", default=os.environ.get("KINOLENS_MODEL") or "auto", choices=list(models.MODEL_NAMES),
                     help="model to prepare with --setup (default auto)")
     ap.add_argument("--browser", action="store_true", help="Windows Edge/Chrome bridge, five job tools plus optional media export")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
@@ -1470,8 +1470,8 @@ def main(argv=None) -> int:
         if a.local_only or a.setup:
             ap.error("--browser is independent of --local-only and --setup")
         if not _WIN:
-            ap.error("--browser requires Windows (Edge or Chrome). Use yueying mcp for local files or URLs.")
-        from yueying.bridge.policy import browser
+            ap.error("--browser requires Windows (Edge or Chrome). Use kinolens mcp for local files or URLs.")
+        from kinolens.bridge.policy import browser
         try:
             browser()
             import win32pipe
@@ -1479,7 +1479,7 @@ def main(argv=None) -> int:
             ap.error(str(exc))
         except ImportError:
             ap.error("Windows browser support requires pywin32. Run python -m pip install pywin32.")
-        from yueying.bridge.tools import serve
+        from kinolens.bridge.tools import serve
         return serve(a.check)
     global _LOCAL_ONLY
     if a.local_only:

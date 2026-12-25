@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from yueying import asr, query
-from yueying.vulkan import backend as vk
-from yueying.vulkan import download as vkdl
-from yueying.vulkan import paths as vkpaths
+from kinolens import asr, query
+from kinolens.vulkan import backend as vk
+from kinolens.vulkan import download as vkdl
+from kinolens.vulkan import paths as vkpaths
 
 FIX = Path(__file__).parent / "fixtures" / "whisper_cli_sample.json"
 
@@ -83,11 +83,11 @@ def test_env_overrides_find_existing_runtime_and_models(tmp_path, monkeypatch):
     turbo = models / "ggml-large-v3-turbo.bin"
     turbo.write_bytes(b"x" * 4096)
 
-    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
-    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
-    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(home))
-    monkeypatch.setenv("YUEYING_VULKAN_MODELS", str(models))
-    monkeypatch.delenv("YUEYING_VULKAN_ICD", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_MODELS", raising=False)
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(home))
+    monkeypatch.setenv("KINOLENS_VULKAN_MODELS", str(models))
+    monkeypatch.delenv("KINOLENS_VULKAN_ICD", raising=False)
     assert vkpaths.cli_ready() and vkpaths.cli_path() == cli
     assert vkpaths.icd_path() == icd
     assert vkdl.find_model("large-v3-turbo") == turbo
@@ -103,16 +103,16 @@ def test_env_overrides_find_existing_runtime_and_models(tmp_path, monkeypatch):
 
     other_icd = tmp_path / "custom-icd.json"
     other_icd.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("YUEYING_VULKAN_ICD", str(other_icd))
+    monkeypatch.setenv("KINOLENS_VULKAN_ICD", str(other_icd))
     assert vkpaths.icd_path() == other_icd
 
 
 def test_env_override_isolated_from_legacy_runtime(tmp_path, monkeypatch):
     empty = tmp_path / "empty-vk"
     empty.mkdir()
-    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
-    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
-    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(empty))
+    monkeypatch.delenv("KINOLENS_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_MODELS", raising=False)
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(empty))
     assert vkpaths.cli_ready() is False
     assert vkpaths.cli_path().parent == empty / "bin"
     assert vkpaths.models_dirs() == [empty / "models"]
@@ -127,7 +127,7 @@ def test_explicit_vulkan_failure_raises_actionable_without_fallback(monkeypatch)
 
     monkeypatch.setattr(asr, "_faster_whisper_available", lambda: True)
     monkeypatch.setattr(asr, "_transcribe_original", lambda *a, **k: calls.append("original"))
-    monkeypatch.setattr("yueying.vulkan.backend.transcribe", boom)
+    monkeypatch.setattr("kinolens.vulkan.backend.transcribe", boom)
     with pytest.raises(RuntimeError, match="设备 vulkan 转写失败") as ei:
         asr.transcribe("x.wav", "small", "vulkan", "zh", 1.0, log=lambda *_: None)
     assert "whisper-cli 退出码 3" in str(ei.value)
@@ -142,14 +142,14 @@ def test_auto_prefers_vulkan_and_falls_back_to_original(monkeypatch):
             "device": "vulkan", "model": "small", "language": "zh", "language_probability": 1.0,
             "compute_type": "f16", "requested_model": model_name, "engine": "whisper.cpp"}
 
-    monkeypatch.setattr("yueying.vulkan.backend.transcribe", fake_vk)
+    monkeypatch.setattr("kinolens.vulkan.backend.transcribe", fake_vk)
     segs, info = asr.transcribe("x.wav", "small", "auto", "zh", 2.0, log=lambda *_: None)
     assert segs[0]["text"] == "vk" and info["device"] == "vulkan"
 
     def boom(*a, **k):
         raise RuntimeError("vulkan crashed")
 
-    monkeypatch.setattr("yueying.vulkan.backend.transcribe", boom)
+    monkeypatch.setattr("kinolens.vulkan.backend.transcribe", boom)
     monkeypatch.setattr(asr, "_faster_whisper_available", lambda: True)
 
     def fake_orig(wav, model_name, device, language, duration, log=print, allow_fallback=False):
@@ -177,7 +177,7 @@ def test_missing_backend_gives_actionable_error(monkeypatch):
 
 
 def test_vulkan_model_cache_status_uses_local_ggml_not_hf(tmp_path, monkeypatch):
-    from yueying import mcp_server as S
+    from kinolens import mcp_server as S
     hub = tmp_path / "hub"
     hub.mkdir()
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
@@ -185,10 +185,10 @@ def test_vulkan_model_cache_status_uses_local_ggml_not_hf(tmp_path, monkeypatch)
     (home / "bin").mkdir(parents=True)
     models = tmp_path / "models"
     models.mkdir()
-    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
-    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
-    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(home))
-    monkeypatch.setenv("YUEYING_VULKAN_MODELS", str(models))
+    monkeypatch.delenv("KINOLENS_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_MODELS", raising=False)
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(home))
+    monkeypatch.setenv("KINOLENS_VULKAN_MODELS", str(models))
     # no whisper-cli yet: not cached, hint still names the model size
     assert S._model_cache_status("large-v3-turbo", "vulkan") == (False, "~1.6 GB")
     (home / "bin" / vkpaths.EXE_NAME).write_bytes(b"x")
@@ -224,9 +224,9 @@ def test_run_cli_process_failure_is_not_swallowed(tmp_path, monkeypatch):
     home = tmp_path / "vk"
     (home / "bin").mkdir(parents=True)
     (home / "bin" / vkpaths.EXE_NAME).write_bytes(b"x")
-    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
-    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
-    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(home))
+    monkeypatch.delenv("KINOLENS_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_MODELS", raising=False)
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(home))
     monkeypatch.setattr(vk.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a[0], 2, "", "ggml_vulkan: device lost"))
     with pytest.raises(RuntimeError, match="退出码 2") as ei:
@@ -243,7 +243,7 @@ def test_real_vulkan_transcribe(TEST_MP4, tmp_path):
     """Opt-in real GPU run: actual backend must be vulkan and timestamps sane."""
     if not vk.is_ready("large-v3-turbo"):
         pytest.skip("Vulkan runtime / ggml-large-v3-turbo.bin not available")
-    from yueying import ffm
+    from kinolens import ffm
     wav = tmp_path / "a.wav"
     ffm.extract_audio(str(TEST_MP4), str(wav))
     logs = []

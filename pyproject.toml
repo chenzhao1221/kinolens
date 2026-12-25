@@ -3,13 +3,13 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "yueying"
+name = "kinolens"
 version = "0.2.1"
 description = "Let AI watch videos: local files or YouTube/Bilibili URLs -> timestamped transcript + keyframes + contact sheets. Offline, no API key. MCP server + CLI + agent skill."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-authors = [{ name = "vsh5dvsch7-png" }]
+authors = [{ name = "chenzhao1221" }]
 keywords = ["mcp", "mcp-server", "model-context-protocol", "video", "video-analysis", "watch-video", "transcript", "keyframes", "whisper", "faster-whisper", "youtube", "bilibili", "offline", "claude-desktop", "claude-code", "cursor", "cline", "windsurf", "agent-skills"]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -43,23 +43,29 @@ cuda = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
 dev = ["pytest>=8", "anyio>=4.9", "mcp[cli]>=2.2,<3", "build", "twine"]
 
 [project.scripts]
-yueying = "yueying.cli:main"
-yueying-host = "yueying.bridge.native_host:main"
-yueying-host-chrome = "yueying.bridge.native_host:chrome_main"
-yueying-bridge = "yueying.bridge.setup:main"
-yueying-local = "yueying.managed:main"
-yueying-mcp = "yueying.mcp_server:main"
+kinolens = "kinolens.cli:main"
+kinolens-host = "kinolens.bridge.native_host:main"
+kinolens-host-chrome = "kinolens.bridge.native_host:chrome_main"
+kinolens-bridge = "kinolens.bridge.setup:main"
+kinolens-local = "kinolens.managed:main"
+kinolens-mcp = "kinolens.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/chenzhao1221/kinolens"
+Repository = "https://github.com/chenzhao1221/kinolens"
+Issues = "https://github.com/chenzhao1221/kinolens/issues"
+Changelog = "https://github.com/chenzhao1221/kinolens/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-yueying = ["skill/SKILL.md"]
+kinolens = ["skill/SKILL.md"]
 
 [tool.setuptools.data-files]
-"share/yueying/scripts" = ["scripts/Bridge.ps1"]
-"share/yueying/extension" = ["extension/*.json", "extension/*.html", "extension/*.mjs"]
-"share/yueying/extension/adapters" = ["extension/adapters/*.mjs"]
+"share/kinolens/scripts" = ["scripts/Bridge.ps1"]
+"share/kinolens/extension" = ["extension/*.json", "extension/*.html", "extension/*.mjs"]
+"share/kinolens/extension/adapters" = ["extension/adapters/*.mjs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

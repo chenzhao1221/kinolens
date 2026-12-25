@@ -5,7 +5,7 @@
 # keep results and the downloaded model between runs, and mount your videos
 # read-only, e.g.
 #
-#   docker run --rm -i -v yueying-data:/data -v "$PWD/videos:/videos:ro" yueying
+#   docker run --rm -i -v kinolens-data:/data -v "$PWD/videos:/videos:ro" kinolens
 #
 # Then point the MCP client at container paths (/videos/lesson.mp4).
 FROM python:3.12-slim
@@ -22,9 +22,9 @@ ENV PYTHONUTF8=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HUB_DISABLE_PROGRESS_BARS=1 \
     TQDM_DISABLE=1 \
-    YUEYING_OUT_DIR=/data/yueying_out \
-    YUEYING_DEVICE=cpu \
-    YUEYING_MODEL=small \
+    KINOLENS_OUT_DIR=/data/kinolens_out \
+    KINOLENS_DEVICE=cpu \
+    KINOLENS_MODEL=small \
     HF_HOME=/data/huggingface
 
 WORKDIR /app
@@ -33,7 +33,7 @@ COPY src ./src
 COPY scripts/Bridge.ps1 ./scripts/
 COPY extension ./extension
 RUN pip install --no-cache-dir . \
-    && mkdir -p /data/yueying_out /data/huggingface
+    && mkdir -p /data/kinolens_out /data/huggingface
 
 VOLUME ["/data"]
-ENTRYPOINT ["yueying", "mcp"]
+ENTRYPOINT ["kinolens", "mcp"]

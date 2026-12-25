@@ -273,7 +273,7 @@ async function start(m) {
 
 function connect() {
   if (port) return
-  const p = port = chrome.runtime.connectNative("com.yueying.bridge")
+  const p = port = chrome.runtime.connectNative("com.kinolens.bridge")
   p.onMessage.addListener(async m => {
     if (m.v !== 1 || p !== port) return
     if (m.type === "PING") return p.postMessage({v:1,type:"PONG"})

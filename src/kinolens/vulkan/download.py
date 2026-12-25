@@ -15,8 +15,8 @@ from pathlib import Path
 
 from . import paths
 
-REPO = os.environ.get("YUEYING_VULKAN_REPO", "chenzhao1221/yueying-vulkan")
-UA = f"yueying-vulkan/1.0 (+https://github.com/{REPO})"
+REPO = os.environ.get("KINOLENS_VULKAN_REPO", "chenzhao1221/kinolens")
+UA = f"kinolens-vulkan/1.0 (+https://github.com/{REPO})"
 BIN_ASSET = "whisper-vulkan-win-x64.zip"
 
 HF_OFFICIAL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{name}"
@@ -47,7 +47,7 @@ MODEL_SIZES_MB = {
 
 
 def canonical_name(model_name: str) -> str:
-    """Map a yueying model name / alias / file name to a catalogue key."""
+    """Map a kinolens model name / alias / file name to a catalogue key."""
     key = (model_name or "auto").strip().lower().replace("_", "-")
     if not key or key == "auto":
         return "auto"
@@ -157,7 +157,7 @@ def _hf_urls(fname: str) -> list[str]:
     if os.environ.get("HF_ENDPOINT"):
         base = os.environ["HF_ENDPOINT"].rstrip("/")
         return [f"{base}/ggerganov/whisper.cpp/resolve/main/{fname}"]
-    if os.environ.get("YUEYING_VULKAN_HF_MIRROR") == "1":
+    if os.environ.get("KINOLENS_VULKAN_HF_MIRROR") == "1":
         return [HF_MIRROR.format(name=fname)]
     return [HF_OFFICIAL.format(name=fname), HF_MIRROR.format(name=fname)]
 
@@ -170,7 +170,7 @@ def ensure_model(name: str, log=print) -> Path:
     fname = p.name
     mb = MODEL_SIZES_MB.get(fname)
     log(f"  模型 {fname} 不存在，开始下载" + (f"（约 {mb} MB）" if mb else "") + "…")
-    log("  提示：国内网络慢可设 YUEYING_VULKAN_HF_MIRROR=1 直接走镜像")
+    log("  提示：国内网络慢可设 KINOLENS_VULKAN_HF_MIRROR=1 直接走镜像")
     errs: list[str] = []
     for url in _hf_urls(fname):
         try:
@@ -224,7 +224,7 @@ def install_binaries(log=print, force: bool = False) -> list[str]:
         log(f"  whisper-cli 已存在，跳过：{paths.cli_path()}")
         return []
     if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
-        raise RuntimeError("预编译包仅适用于 Windows x64。请使用 CPU 或通过 YUEYING_VULKAN_BIN 指定本机 whisper-cli。")
+        raise RuntimeError("预编译包仅适用于 Windows x64。请使用 CPU 或通过 KINOLENS_VULKAN_BIN 指定本机 whisper-cli。")
     tmp_zip = paths.app_dir() / BIN_ASSET
     log("  下载 whisper-cli 二进制包（约 48 MB）…")
     fetch(_release_url(BIN_ASSET), tmp_zip, label="下载二进制")

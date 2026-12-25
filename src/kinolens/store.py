@@ -1,6 +1,6 @@
 """Result store: output root, canonical source keys, entry folders, listing and .job markers.
 
-Standard library only (no PIL, no yueying.cli/frames/report) so the MCP server can import it in
+Standard library only (no PIL, no kinolens.cli/frames/report) so the MCP server can import it in
 well under 100 ms.  Everything here works on plain 0.1.x manifests too.
 
 Layout::
@@ -65,11 +65,11 @@ def slug(s: str, limit: int = 60) -> str:
 
 
 def out_root() -> Path:
-    """$YUEYING_OUT_DIR (absolute, ~ expanded) else ~/yueying_out.  Never created here."""
-    env = (os.environ.get("YUEYING_OUT_DIR") or "").strip()
+    """$KINOLENS_OUT_DIR (absolute, ~ expanded) else ~/kinolens_out.  Never created here."""
+    env = (os.environ.get("KINOLENS_OUT_DIR") or "").strip()
     if env:
         return Path(os.path.abspath(os.path.expanduser(env)))
-    return Path.home() / "yueying_out"
+    return Path.home() / "kinolens_out"
 
 
 # --------------------------------------------------------------------------- canonical URLs

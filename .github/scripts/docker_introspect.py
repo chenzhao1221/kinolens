@@ -22,7 +22,7 @@ EXPECTED = {
 async def main() -> int:
     params = StdioServerParameters(
         command="docker",
-        args=["run", "--rm", "-i", "yueying:ci"],
+        args=["run", "--rm", "-i", "kinolens:ci"],
     )
     with open("docker-stderr.log", "w", encoding="utf-8") as errlog:
         async with stdio_client(params, errlog=errlog) as (read, write):

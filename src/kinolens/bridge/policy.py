@@ -10,13 +10,13 @@ from urllib.parse import parse_qs, urlsplit
 GIB = 1024 ** 3
 MODES = ("auto", "local", "native")
 CLOUD = ("ask_first", "always", "ask_each", "never")
-CONFIG = Path.home() / ".yueying-bridge" / "config.json"
+CONFIG = Path.home() / ".kinolens-bridge" / "config.json"
 
 
 def browser():
-    name = os.getenv("YUEYING_BRIDGE_BROWSER", "Edge").strip().title()
+    name = os.getenv("KINOLENS_BRIDGE_BROWSER", "Edge").strip().title()
     if name not in ("Edge", "Chrome"):
-        raise ValueError("YUEYING_BRIDGE_BROWSER must be Edge or Chrome")
+        raise ValueError("KINOLENS_BRIDGE_BROWSER must be Edge or Chrome")
     return name
 
 
@@ -48,7 +48,7 @@ MESSAGES = {
     "EXPORT_FAILED": "请指定工作区外已有的本地文件夹，检查权限及同名文件。",
     "NOT_READY": "任务尚未就绪。",
     "INVALID_ARGUMENT": "请核对参数名称、类型、时间范围和数量。",
-    "SETUP_REQUIRED": "请运行 yueying-bridge Install 并检查 FFmpeg 和 PyAV。",
+    "SETUP_REQUIRED": "请运行 kinolens-bridge Install 并检查 FFmpeg 和 PyAV。",
     "TIMEOUT": "处理超时，请检查浏览器和本地工具。",
 }
 RETRY = {"NETWORK_TEMPORARY", "BRIDGE_OFFLINE", "INTERRUPTED_BROWSER_CLOSED",

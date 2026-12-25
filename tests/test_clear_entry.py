@@ -1,13 +1,13 @@
-"""refresh=true must only rmtree folders yueying itself named (<slug>-<key8> directly under the output root)."""
+"""refresh=true must only rmtree folders kinolens itself named (<slug>-<key8> directly under the output root)."""
 from pathlib import Path
 
-from yueying import mcp_server
+from kinolens import mcp_server
 
 
 def test_is_entry_dir_rules(tmp_path, monkeypatch):
     root = tmp_path / "out"
     root.mkdir()
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(root))
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(root))
     auto = root / "clip-0123abcd"
     auto.mkdir()
     custom = root / "notes"
@@ -26,7 +26,7 @@ def test_is_entry_dir_rules(tmp_path, monkeypatch):
 def test_clear_entry_keeps_user_files_under_root(tmp_path, monkeypatch):
     root = tmp_path / "out"
     root.mkdir()
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(root))
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(root))
     custom = root / "notes"
     custom.mkdir()
     keep = custom / "keep_me.txt"
