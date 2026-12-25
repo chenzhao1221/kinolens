@@ -159,6 +159,7 @@ try {
   if ($LASTEXITCODE) { $missing += 'FFmpeg / PyAV' }
   & $Python -c "import importlib.util,os,sys; from kinolens.vulkan.backend import is_ready; d=os.getenv('KINOLENS_DEVICE') or 'auto'; ready=(d in ('auto','vulkan') and is_ready(os.getenv('KINOLENS_MODEL','auto'))) or (d in ('auto','cpu','cuda') and importlib.util.find_spec('faster_whisper') is not None); sys.exit(not ready)"
   if ($LASTEXITCODE) { $missing += 'ASR backend (whisper-cli/GGML or faster-whisper)' }
+  Write-Host "Checking $Browser shared Broker & browser bridge..."
   & $Python -m kinolens.mcp_server --browser --check
   $handshakeCode = $LASTEXITCODE
   if ($handshakeCode) { $missing += "$Browser handshake" }

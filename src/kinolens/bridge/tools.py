@@ -15,6 +15,7 @@ from pydantic import Field, BaseModel, ConfigDict
 from kinolens import frames, __version__
 from kinolens.mcp_server import _jpeg, _FF, lifespan
 from . import media
+from .broker import BROKER_PROTOCOL_VERSION, BrokerClient
 from .ipc import Link, probe_status
 from .jobs import Manager, owned, remove_files
 from .policy import Config, Failure, require, number, local_directory
@@ -160,6 +161,8 @@ def browser_tools(manager):
                        max_chars: Annotated[int, Field(ge=1, le=20000, strict=True)] = 6000,
                        cursor: str | None = None) -> dict:
         """Overlapping timestamped segments in [start_sec,end_sec). Reuse range with next_cursor."""
+        if hasattr(manager, "get_transcript"):
+            return manager.get_transcript(job_id, start_sec, end_sec, max_chars, cursor)
         with manager.read(job_id) as (j, m):
             return transcript(m, j.info["duration"], start_sec, end_sec, max_chars, cursor)
 
@@ -170,6 +173,8 @@ def browser_tools(manager):
         """Supply timestamps OR range {start_sec,end_sec}. Resolution is maximum width in pixels.
         After media expiry only previously cached times and resolutions work.
         """
+        if hasattr(manager, "get_frames"):
+            return manager.get_frames(job_id, timestamps, range, max_frames, resolution)
         with manager.read(job_id) as (j, _):
             return pictures(manager, j, timestamps, range, max_frames, resolution)
 
@@ -178,6 +183,8 @@ def browser_tools(manager):
         def export_media(job_id: JobID, directory: str, confirm: Annotated[bool, Field(strict=True)]) -> dict:
             """Copy one unexpired original only on explicit user request. Existing local directory, no overwrite."""
             require(confirm, BAD)
+            if hasattr(manager, "export_media"):
+                return manager.export_media(job_id, directory, confirm)
             current = Config.load()
             require(current.allow_media_export and current.workspace == manager.cfg.workspace
                     and current.extension == manager.cfg.extension, "EXPORT_DISABLED")
@@ -209,11 +216,10 @@ def browser_tools(manager):
 
 
 def _check_bridge(cfg):
-    """Read-only self-check that also recognises an already running MCP bridge.
+    """Read-only self-check distinguishing shared Broker, protocol mismatch, and legacy exclusive MCP.
 
-    A busy main pipe is never treated as a successful handshake: only the
-    existing instance's status channel can confirm its browser connection is
-    verified online.  No other process is killed.
+    A busy main pipe is never treated as a successful handshake without status verification.
+    No existing user process is ever terminated.
     """
     name = os.environ.get("KINOLENS_BRIDGE_BROWSER", "Edge")
     try:
@@ -223,21 +229,66 @@ def _check_bridge(cfg):
             raise
         status = probe_status(cfg.extension)
         state = status.get("state")
+        mode = status.get("mode")
+        if state == "permission":
+            raise Failure("BRIDGE_PERMISSION") from None
+        if state == "error":
+            raise Failure("BRIDGE_PIPE_ERROR") from None
+
+        if mode == "broker":
+            pid = status.get("pid")
+            proto = status.get("broker_protocol")
+            compat = proto == BROKER_PROTOCOL_VERSION
+            nh = "connected" if status.get("native_host_connected") else "disconnected"
+            ext = "online" if status.get("extension_online") else "offline"
+            clients = status.get("clients", 0)
+            running = status.get("running", 0)
+            queued = status.get("queued", 0)
+            print(
+                f"Broker: running (pid {pid}, protocol v{proto} {'compatible' if compat else 'INCOMPATIBLE'}) | "
+                f"Native Host: {nh} | Extension: {ext} | Clients: {clients} | "
+                f"Tasks: {running} running, {queued} queued",
+                file=sys.stderr,
+            )
+            if not compat:
+                failure = Failure("BROKER_PROTOCOL_MISMATCH")
+                print(failure.code, failure.public()["message"], file=sys.stderr)
+                return 1
+            if state == "online":
+                print(
+                    f"{name} PING/PONG OK (shared Broker pid {pid}, {clients} client(s), "
+                    f"{running} running / {queued} queued)",
+                    file=sys.stderr,
+                )
+                return 0
+            failure = Failure("BRIDGE_OFFLINE")
+            print(failure.code, failure.public()["message"], file=sys.stderr)
+            return 1
+
+        if mode == "legacy":
+            pid = status.get("pid")
+            extra = f" (pid {pid})" if pid else ""
+            print(
+                f"Broker: not running | Legacy exclusive MCP{extra} holds the main {name} bridge pipe "
+                f"(Extension: {'online' if state == 'online' else 'offline'}).",
+                file=sys.stderr,
+            )
+            failure = Failure("BRIDGE_LEGACY_CONFLICT")
+            print(failure.code, failure.public()["message"], file=sys.stderr)
+            return 1
+
         if state == "online":
             pid = status.get("pid")
             extra = f" pid {pid}" if pid else ""
             print(f"{name} PING/PONG OK (existing MCP instance{extra} already verified online)", file=sys.stderr)
             return 0
-        if state == "permission":
-            raise Failure("BRIDGE_PERMISSION") from None
-        if state == "error":
-            raise Failure("BRIDGE_PIPE_ERROR") from None
         failure = Failure("BRIDGE_BUSY")
         print(failure.code, failure.public()["message"], file=sys.stderr)
         return 1
     try:
+        print(f"Broker: not running (idle; auto-starts on first MCP client)", file=sys.stderr)
         require(link.online.wait(12), "BRIDGE_OFFLINE")
-        print(f"{name} PING/PONG OK", file=sys.stderr)
+        print(f"{name} PING/PONG OK (Native Host: connected | Extension: online | Clients: 0 | Tasks: 0 running, 0 queued)", file=sys.stderr)
         return 0
     finally:
         link.close()
@@ -248,9 +299,8 @@ def serve(check=False):
         cfg = Config.load()
         if check:
             return _check_bridge(cfg)
-        link = Link(cfg.extension)
-        manager = Manager(cfg, link)
-        browser_tools(manager).run(transport="stdio")
+        client = BrokerClient(cfg)
+        browser_tools(client).run(transport="stdio")
         return 0
     except Failure as exc:
         print(exc.code, exc.public()["message"], file=sys.stderr)
