@@ -40,6 +40,10 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 **Windows 浏览器模式**按[部署手册](docs/browser-bridge.md)执行 `.\.venv\Scripts\kinolens-bridge.exe Prepare`，手动加载扩展，再执行同一命令的 `Install`、`Check`。Chrome 三步均加 `-Browser Chrome`，配置命令和 MCP 进程都设置 `KINOLENS_BRIDGE_BROWSER=Chrome`。确认握手、下载目录与 `All checks passed.`。旧扩展首次迁移到固定 ID 时重新加载并注册。两个浏览器分别保留自己的偏好。不把登录票据或媒体地址传给模型。`Check` 为只读检测：若同一用户已有 KinoLens MCP 实例且其状态通道确认桥接在线，会直接通过并说明已有实例；已有实例但无法确认连接时报告 `BRIDGE_BUSY`，权限问题报告 `BRIDGE_PERMISSION`，其他管道异常报告 `BRIDGE_PIPE_ERROR`。不要强制结束用户已有 MCP 进程。
 
+- **升级已有扩展**：本版扩展新增 `https://api.bilibili.com/*` 与 `https://aisubtitle.hdslb.com/*` 两个权限，仅用于在本机读取 B 站作品的字幕列表和字幕正文。更新后执行 `Prepare`，请用户在扩展页刷新 KinoLens 扩展并确认新增权限，不要代替用户点击确认。
+- **多客户端共享 Broker**：同一 Windows 用户下的多个 Agent 客户端（WorkBuddy、Codex、Claude Code、DSH 等）各自按原有 stdio 配置启动浏览器模式 MCP，会自动通过本机 Named Pipe 共享一个本地 Broker，无需修改客户端命令、手动启停服务或开放端口。`Check` 会分别报告 Broker、协议、Native Host、扩展在线和客户端数；若旧版独占式 MCP 仍占用主管道，会报告 `BRIDGE_LEGACY_CONFLICT`，提示用户正常重启该旧客户端，不强杀进程。详见 [共享桥接说明](docs/10-shared-bridge.md)。
+- **DeepSeek Harness（DSH）**：用户使用 DSH 时，可改为安装 `kinolens-dsh` 插件（在仓库根目录 `npm.cmd pack --ignore-scripts` 生成 tgz，再执行 `dsh plugin --profile web add "<tgz 绝对路径>" --offline`）。插件自带 Skill 并启动本机 MCP，核心仍是上面安装的同一 Python 环境；仅验证过 Windows + DSH 0.2.2-rc.3 + web profile。安装、检查与卸载见 [DSH 接入说明](docs/09-dsh-integration.md)。
+
 **普通或本地受限模式**可运行 `& $py -m kinolens mcp --check` 检查入口，检查实际工具列表和 `list_videos`。需要准备语音模型时用 `& $py -m kinolens mcp --setup`，核对模型与冒烟结果，区分失败和跳过。入口检查不代表转写已验证。若要端到端验证，用已获准的本地样片。不要为检测视频能力把整片发到云端。
 
 ## 3. 第一条安装完成回复
@@ -56,6 +60,6 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 以当前服务器的 schema 为准，工具数量相同也可能属于不同模式。
 
-- 浏览器 `watch_video(url,refresh_media=false)` 返回 job_id 和 state。用 `get_job_status(job_id)` 轮询 QUEUED、OPENING_TAB、SNIFFING、DOWNLOADING、VERIFYING、INDEXING，直到 READY、FAILED 或 CANCELED。取消用 `cancel_job(job_id)`。READY 时 `get_transcript(job_id,start_sec,end_sec)` 返回 segments 和 next_cursor，`get_frames(job_id,timestamps=[1])` 返回时间 JSON 与 JPEG。原片到期可继续读取分析，缺帧会报 MEDIA_EXPIRED。无授权不要重新获取。
+- 浏览器 `watch_video(url,refresh_media=false,media_mode=null,quality=null)` 返回 job_id 和 state。纯文字或总结任务可传 `media_mode="text_only"`：优先使用平台字幕，没有字幕时只下载音轨转写。`quality` 可选 `standard`（默认）、`ocr`、`high` 或具体清晰度。已有纯文字或低清结果后需要画面或更高清晰度时，用 `watch_video(url,refresh_media=true)` 按需补拉，复用已有文字，不重复转写。用 `get_job_status(job_id)` 轮询 QUEUED、OPENING_TAB、SNIFFING、DOWNLOADING、VERIFYING、INDEXING，直到 READY、FAILED 或 CANCELED。取消用 `cancel_job(job_id)`。READY 时 `get_transcript(job_id,start_sec,end_sec)` 返回 segments 和 next_cursor，`get_frames(job_id,timestamps=[1])` 返回时间 JSON 与 JPEG。原片到期可继续读取分析，缺帧会报 MEDIA_EXPIRED；此前只获取了字幕或音轨、尚未获取视频时，取帧报 VIDEO_NOT_FETCHED，两者含义不同。MEDIA_EXPIRED 无授权不要重新获取。
 - 普通模式 `watch_video(video,mode="lean")` 返回 RUNNING、DONE 或 ERROR 文本。RUNNING 用相同 video 继续等。DONE 后用 video_id 调 `get_transcript(video,start,end)`、`search_transcript(video,query)`、`get_frame_at(video,time)`。已有预生成画面时用 `get_frames(video,kind="grids")`，另有 `list_videos()`。没有浏览器任务状态工具。
 - `export_media(job_id,directory,confirm=true)` 仅属于显式开启导出的浏览器模式。用户须有处理和保存该媒体的权利，并明确指定本次导出。仅复制有效原片到工作区外已有本地目录，不覆盖，文件由用户自行管理。不得批量自动保存或借导出上传。云端授权独立，完整视频输入能力需要另行核实。

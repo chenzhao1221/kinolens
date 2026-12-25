@@ -8,7 +8,7 @@
 
 **这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。上游项目的致谢与 [MIT 许可证](LICENSE)、[第三方声明](NOTICE) 均已保留。
 
-[English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md)
+[English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md) · [DSH 插件](docs/09-dsh-integration.md) · [多客户端共享桥接](docs/10-shared-bridge.md)
 
 ## 第一次使用
 
@@ -64,7 +64,15 @@ Vulkan 后端及预编译包适配自上游项目（致谢与许可证见 [NOTIC
 
 将 `kinolens mcp --setup` 打印的本机绝对路径配置粘贴到客户端并重启。`server.json` 和 `.mcp.json` 是命令已在 PATH 时的本地示例。普通模式默认结果目录为 `~/kinolens_out`。让 AI 调用 `watch_video`，按需用 `get_frame_at` 看指定秒数。想要整套报告和九宫格，请指定 `mode="full"`。只允许本地文件可使用 `kinolens mcp --local-only`。
 
-需要复用已登录的 Edge 或 Chrome 时，在 Windows 按[浏览器手册](docs/browser-bridge.md)加载扩展。每个浏览器可独立运行一个 MCP，使用各自的工作区和偏好。普通模式无需扩展。
+需要复用已登录的 Edge 或 Chrome 时，在 Windows 按[浏览器手册](docs/browser-bridge.md)加载扩展。Edge 与 Chrome 各自保留独立的工作区和偏好。普通模式无需扩展。
+
+浏览器模式的几项能力：
+
+- **平台字幕优先**：B 站作品先读取该分 P 的人工字幕或平台 AI 字幕，命中时跳过本地语音识别。为此扩展只新增 `https://api.bilibili.com/*`（查询字幕列表）和 `https://aisubtitle.hdslb.com/*`（读取字幕正文）两个权限，不读取 Cookie。
+- **按需获取媒体**：浏览器模式的 `watch_video` 可选 `media_mode`（`full` / `text_only` / `audio_only` / `video_only`）和 `quality`。`text_only` 优先用平台字幕，没有字幕时只下载音轨转写，不下载完整视频。之后需要看画面时，用 `watch_video(url, refresh_media=true)` 补拉视频，复用已有文字，不重新转写；尚未获取视频时取帧返回 `VIDEO_NOT_FETCHED`，与原片过期的 `MEDIA_EXPIRED` 区分。
+- **清晰度选择**：`quality` 默认 `standard`（优先 360P–480P）；教程、代码或需要 OCR 的画面用 `ocr`（优先 720P–1080P）；细节分析用 `high`（可用的最高清晰度）；也可直接指定 `360p` / `480p` / `720p` / `1080p` / `4k`。已有低清或纯文字结果升级到更高清晰度时复用已有转写。
+- **HLS 与嗅探**：HLS 分片默认最多 4 路并发下载，仍按原始顺序交付；观测到新的媒体请求或页面加载完成时立即唤醒嗅探，不再固定空等。
+- **多客户端共享**：同一 Windows 用户下的多个 Agent 客户端各自运行浏览器模式 MCP，通过本机 Named Pipe 自动共享一个本地 Broker，不开放 TCP 端口。相同的兼容任务只采集一次，一个客户端取消不影响其他客户端；关键帧和转写缓存在读取期间受租约保护，不会被清理。详见[性能说明](docs/08-performance.md)和[共享桥接说明](docs/10-shared-bridge.md)。
 
 ## English quick start
 
@@ -165,6 +173,8 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 ## DeepSeek Harness (DSH) Plugin
 
 Windows · DSH 0.2.2-rc.3 · web profile · Tools & Capabilities · MIT
+
+DeepSeek Harness can also use KinoLens through the `kinolens-dsh` plugin, which bundles the KinoLens skill and starts the local MCP server.
 
 From a trusted local package (build with `npm pack` at the repository root), run in PowerShell with the CLI on PATH:
 

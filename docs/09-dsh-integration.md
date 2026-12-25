@@ -1,6 +1,6 @@
 # 09 · KinoLens（影镜）接入 DeepSeek Harness
 
-2026-12-26 · `feat/dsh-integration` · 基线 `427ae65` · 在已有草稿 `76286c4` 上完成验收。当前只支持已验证的 **Windows + DSH 0.2.2-rc.3 随附 CLI + web profile**。尚未发布。
+2026-12-26 · 在 `feat/dsh-integration`（基线 `427ae65`，草稿 `76286c4`）上完成验收，之后已合入 `main`（合并提交 `3ecf216`）。`main` 已包含第 07、08、10 阶段。当前只支持已验证的 **Windows + DSH 0.2.2-rc.3 随附 CLI + web profile**。尚未发布。
 
 **中文**　让 DeepSeek Harness 用本机 KinoLens 分析视频和音频，按时间点查转写、取关键帧。授权页面可选用 Edge / Chrome 桥接。
 
@@ -82,7 +82,7 @@ $dsh = 'H:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 [社区收录页](https://dsh-plugin.org/submit) 为非官方渠道。本轮仅准备材料。
 
 - [x] 根 package.json、版本、描述、apply 入口、许可、兼容范围、README 本地命令、权限和示例输出。
-- [ ] 07 合入后同步首次交互配置逻辑、首次提示与已有偏好迁移，检查模型目录复用。
-- [ ] 08 合入后做最终兼容性复测，覆盖本地分析、浏览器任务、模型、偏好、重装及卸载。
+- [ ] 07 已合入 `main`：同步首次交互配置逻辑、首次提示与已有偏好迁移，检查模型目录复用。
+- [ ] 08、10 已合入 `main`：在合并后的 `main` 上做最终兼容性复测，覆盖本地分析、浏览器任务（含 `media_mode` / `quality`、平台字幕与共享 Broker）、模型、偏好、重装及卸载。
 - [ ] 截取真实 web 插件与工具列表、本地时间戳和关键帧、缺桥接提示、授权浏览器任务结果。打码本机路径、账号、令牌及私人媒体。
 - [ ] 维护者确认公开提交与包名，复验固定提交安装并更新 README。另行决定是否加入链接到社区站的收录授权声明、设置 Topic 和提交申请。Hub 还需匹配的 npm 包。未发版、未推送、未申请。

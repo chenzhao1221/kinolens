@@ -28,6 +28,7 @@ src/kinolens/
     policy.py            Config 读取与校验（含 vulkan_models_dir / vulkan_bin_dir）、错误码表 MESSAGES、page() 地址规范化
     preferences.py       kinolens config，结构化 offer 问题与展示、本地设置、首次提示和重装合并
     ipc.py               Windows 命名管道：当前用户 DACL、长度前缀 JSON、Link 收发、只读状态通道与错误分类
+    broker.py            共享本地 Broker：多客户端会话、任务订阅、帧读取租约、空闲退出
     native_host.py       kinolens-host：浏览器 stdio 与命名管道之间的转发，只放行固定消息类型
     jobs.py              Manager：队列、状态机、去重与缓存、接管、索引、取消、清理、DIAG 落盘
     media.py             文件安全检查、take() 接管、Chunks 分块接收、PyAV / FFmpeg 校验与无损封装
@@ -40,7 +41,8 @@ extension/                 MV3 胶水扩展「KinoLens（影镜）· Agent 视�
   worker.mjs             service worker：Native 连接、开页、DNR、嗅探、下载、清理、webRequest 观测
   offscreen.html/.mjs    离屏文档：以 redirect=error 读取完整媒体并生成扩展自身的 Blob
   hls.mjs                HLS 清单解析白名单、清单选择、分块发送
-  adapters/select.mjs    站点规则：mediaURL()、keyOf()、inspectPlayer()、choose()
+  adapters/select.mjs    站点规则：mediaURL()、keyOf()、inspectPlayer()、choose()、清晰度选择
+  adapters/subtitles.mjs 平台字幕适配（B 站人工 / AI 字幕，校验 BV、CID、分 P）
 
 scripts/
   Bridge.ps1             Prepare / Install / Check / Uninstall（默认 Edge，`-Browser Chrome` 切换宿主、配置、缓存和管道）
@@ -57,6 +59,9 @@ docs/
   development.md         本文
   privacy.md             隐私与数据去向说明
   07-onboarding.md       第 07 阶段实现、实测数据、兼容性与遗留事项
+  08-performance.md      第 08 阶段性能优化：多清晰度、平台字幕优先、按需获取视频、HLS 有界并发
+  09-dsh-integration.md  第 09 阶段 DeepSeek Harness（DSH）插件：安装、权限与验收记录
+  10-shared-bridge.md    第 10 阶段多客户端共享本地 Broker：架构、会话隔离与验收
 ```
 
 ## 2. 端到端架构与数据流

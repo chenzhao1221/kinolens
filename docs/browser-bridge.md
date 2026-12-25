@@ -339,4 +339,5 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 - [隐私说明](privacy.md)：本地处理、输出目录与数据去向。
 - [第 08 阶段性能优化说明](08-performance.md)：多清晰度选择、平台字幕优先、独立音轨与按需视频获取、HLS 有界并发。
 - [第 10 阶段多客户端共享 Broker 说明](10-shared-bridge.md)：多 Agent 并发接入、会话隔离、缓存分辨率匹配与受控本地取帧。
+- [第 09 阶段 DSH 接入说明](09-dsh-integration.md)：在 DeepSeek Harness 中安装 KinoLens 插件、权限与验收记录。
 

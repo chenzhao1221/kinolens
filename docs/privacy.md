@@ -29,6 +29,17 @@ The following features can use the network:
 3. **Optional Vulkan setup.** The Windows binary installer downloads the runtime from the configured GitHub release (default `chenzhao1221/kinolens`). GGML models are cached separately from faster-whisper.
 4. **Optional browser bridge.** The extension opens the selected page in your browser session and accesses supported media hosts. The bridge does not pass browser cookies to the MCP client. Installation checks local browser settings for the download folder unless you specify it manually.
 
+   For Bilibili pages, the extension also reads the video's subtitle list from `https://api.bilibili.com` and the subtitle text (manual or platform AI subtitles) from `https://aisubtitle.hdslb.com`, so the transcript can use platform subtitles instead of local speech recognition. These requests are made by the extension in your browser session only when a Bilibili video is being processed, and the subtitle text stays on your computer. The extension declares exactly these host permissions in `extension/manifest.json`:
+
+   - Pages: `https://www.douyin.com/*`, `https://v.douyin.com/*`, `https://*.douyin.com/*`, `https://www.bilibili.com/*`
+   - Bilibili subtitles: `https://api.bilibili.com/*`, `https://aisubtitle.hdslb.com/*`
+   - Media hosts: `https://*.douyinvod.com/*`, `https://*.bytecdn.cn/*`, `https://*.bilivideo.com/*`, `https://*.bilivideo.cn/*`, `https://*.zjcdn.com/*`, `https://*.douyincdn.com/*`
+   - Public HLS test streams: `https://test-streams.mux.dev/*`, `https://hlsjs.video-dev.org/*`
+
+   The other extension permissions (`nativeMessaging`, `downloads`, `storage`, `alarms`, `scripting`, `declarativeNetRequest`, `offscreen`, `tabs`, `webRequest`) are used to talk to the local native host, save and clean up downloaded media, open the task page in the background, and observe media requests for that page.
+
+   The extension, the native host, the local shared Broker and the MCP clients exchange data only through Windows named pipes that are restricted to your Windows user account and reject remote clients. The Broker opens no TCP or HTTP port. None of these components sends telemetry or uploads your media, subtitles or results.
+
 ## Browser cookies
 
 If you use `cookies_from_browser` (MCP) or `--cookies-from-browser` (CLI), yt-dlp reads the cookie
