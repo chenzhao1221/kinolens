@@ -161,3 +161,17 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), [Pillow](https://python-pillow.org/)
 - Burned-in timestamps on contact sheets follow [video-vision-mcp](https://github.com/OAMaestro/video-vision-mcp); duration-based frame intervals follow [video-analyzer-skill](https://github.com/bsisduck/video-analyzer-skill)
+
+## DeepSeek Harness (DSH) Plugin
+
+Windows · DSH 0.2.2-rc.3 · web profile · Tools & Capabilities · MIT
+
+From a trusted local package (build with `npm pack` at the repository root), run in PowerShell with the CLI on PATH:
+
+```powershell
+dsh plugin --profile web add "$PWD\kinolens-dsh-0.2.1.tgz" --offline
+# Update by adding the new archive using its absolute path.
+dsh plugin --profile web remove kinolens-dsh
+```
+
+Restart web and ask the KinoLens skill to check local and browser support. The plugin runs a local Python MCP process. With an empty output directory, `mcp__kinolens__list_videos` reports no processed videos. The optional Edge/Chrome bridge requires separate setup. Returned text and images can reach your DSH model provider. See [setup, permissions and verification](docs/09-dsh-integration.md).
