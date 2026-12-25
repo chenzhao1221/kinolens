@@ -151,8 +151,21 @@ def _extract_frame_file(manager: Manager, j, t: float, width: int, path: Path) -
             raise
 
 
-def prepare_frames_metadata(manager: Manager, job_id: str, timestamps, interval, count: int, width: int) -> list[dict]:
-    """Ensure requested frames exist in workspace cache and return metadata + controlled cache keys."""
+def prepare_frames_metadata(
+    manager: Manager,
+    job_id: str,
+    timestamps,
+    interval,
+    count: int,
+    width: int,
+    *,
+    lease_ttl: float | None = None,
+):
+    """Ensure requested frames exist in workspace cache and return metadata + controlled cache keys.
+
+    When lease_ttl is provided, acquires a fresh read lease AFTER extraction completes and BEFORE
+    releasing manager.read()'s readers guard, returning (items, lease_id).
+    """
     with manager.read(job_id) as (j, _):
         duration = j.info["duration"]
         require((timestamps is None) != (interval is None), BAD)
@@ -186,6 +199,9 @@ def prepare_frames_metadata(manager: Manager, job_id: str, timestamps, interval,
                     "resolution": width,
                     "cache_key": name,
                 })
+        if lease_ttl is not None:
+            lease_id = manager.acquire_read_lease(job_id, ttl=lease_ttl)
+            return items, lease_id
         return items
 
 
@@ -193,7 +209,8 @@ def _do_export_media(manager: Manager, job_id: str, directory: str, confirm: boo
     require(confirm is True, BAD)
     current = Config.load()
     require(
-        current.allow_media_export
+        bool(manager.cfg.allow_media_export)
+        and current.allow_media_export
         and current.workspace == manager.cfg.workspace
         and current.extension == manager.cfg.extension,
         "EXPORT_DISABLED",
@@ -237,16 +254,28 @@ class Session:
 class Broker:
     """Shared per-user, per-browser local Broker managing Link, Manager, and client sessions."""
 
-    def __init__(self, cfg: Config, link=None, manager=None, idle_seconds=None, client_pipe_name=None):
+    def __init__(
+        self,
+        cfg: Config,
+        link=None,
+        manager=None,
+        idle_seconds=None,
+        client_pipe_name=None,
+        handshake_timeout_ms: int = 5000,
+        io_timeout_ms: int = 10000,
+    ):
         self.cfg = cfg
         self.fingerprint = config_fingerprint(cfg)
         self.idle_seconds = idle_timeout_seconds() if idle_seconds is None else max(0.2, float(idle_seconds))
         self.client_pipe_name = client_pipe_name or ipc.client_address()
+        self.handshake_timeout_ms = max(100, int(handshake_timeout_ms))
+        self.io_timeout_ms = max(100, int(io_timeout_ms))
         self.lock = threading.RLock()
         self.sessions: dict[str, Session] = {}
         self.job_subscribers: dict[str, set[str]] = {}
         self.stop = threading.Event()
         self._accept_handle = None
+        self._client_handles: set = set()
         self._client_threads: list[threading.Thread] = []
         self._idle_since: float | None = None
 
@@ -328,19 +357,21 @@ class Broker:
         import win32pipe
 
         session = None
+        with self.lock:
+            self._client_handles.add(handle)
         try:
-            hello = ipc.read_pipe(handle)
+            hello = ipc.read_pipe(handle, timeout_ms=self.handshake_timeout_ms)
             if not isinstance(hello, dict) or hello.get("type") != "HELLO":
-                ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": BAD})
+                ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": BAD}, timeout_ms=self.io_timeout_ms)
                 return
             if hello.get("protocol") != BROKER_PROTOCOL_VERSION:
-                ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BROKER_PROTOCOL_MISMATCH"})
+                ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BROKER_PROTOCOL_MISMATCH"}, timeout_ms=self.io_timeout_ms)
                 with contextlib.suppress(Exception):
                     import win32file
                     win32file.FlushFileBuffers(handle)
                 return
             if hello.get("config_fingerprint") != self.fingerprint:
-                ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BROKER_CONFIG_MISMATCH"})
+                ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BROKER_CONFIG_MISMATCH"}, timeout_ms=self.io_timeout_ms)
                 with contextlib.suppress(Exception):
                     import win32file
                     win32file.FlushFileBuffers(handle)
@@ -348,20 +379,24 @@ class Broker:
             session = Session(id=str(uuid.uuid4()), client_pid=hello.get("client_pid"))
             with self.lock:
                 if self.stop.is_set():
-                    ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BRIDGE_OFFLINE"})
+                    ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BRIDGE_OFFLINE"}, timeout_ms=self.io_timeout_ms)
                     return
                 self.sessions[session.id] = session
                 self._idle_since = None
-            ipc.write_pipe(handle, {
-                "v": 1,
-                "type": "HELLO_OK",
-                "protocol": BROKER_PROTOCOL_VERSION,
-                "broker_pid": os.getpid(),
-                "session_id": session.id,
-                "browser": browser(),
-            })
+            ipc.write_pipe(
+                handle,
+                {
+                    "v": 1,
+                    "type": "HELLO_OK",
+                    "protocol": BROKER_PROTOCOL_VERSION,
+                    "broker_pid": os.getpid(),
+                    "session_id": session.id,
+                    "browser": browser(),
+                },
+                timeout_ms=self.io_timeout_ms,
+            )
             while not self.stop.is_set():
-                req = ipc.read_pipe(handle)
+                req = ipc.read_pipe(handle, body_timeout_ms=self.io_timeout_ms)
                 if not isinstance(req, dict) or req.get("type") != "CALL":
                     continue
                 req_id = req.get("id")
@@ -369,14 +404,28 @@ class Broker:
                 args = req.get("args") if isinstance(req.get("args"), dict) else {}
                 try:
                     data = self._dispatch(session, op, args)
-                    ipc.write_pipe(handle, {"v": 1, "type": "RESULT", "id": req_id, "ok": True, "data": data})
+                    ipc.write_pipe(
+                        handle,
+                        {"v": 1, "type": "RESULT", "id": req_id, "ok": True, "data": data},
+                        timeout_ms=self.io_timeout_ms,
+                    )
                 except Failure as exc:
-                    ipc.write_pipe(handle, {"v": 1, "type": "RESULT", "id": req_id, "ok": False, "error": exc.code})
+                    ipc.write_pipe(
+                        handle,
+                        {"v": 1, "type": "RESULT", "id": req_id, "ok": False, "error": exc.code},
+                        timeout_ms=self.io_timeout_ms,
+                    )
                 except Exception:
-                    ipc.write_pipe(handle, {"v": 1, "type": "RESULT", "id": req_id, "ok": False, "error": BAD})
+                    ipc.write_pipe(
+                        handle,
+                        {"v": 1, "type": "RESULT", "id": req_id, "ok": False, "error": BAD},
+                        timeout_ms=self.io_timeout_ms,
+                    )
         except Exception:
             pass
         finally:
+            with self.lock:
+                self._client_handles.discard(handle)
             if session is not None:
                 self._cleanup_session(session)
             with contextlib.suppress(Exception):
@@ -385,7 +434,8 @@ class Broker:
                 handle.Close()
 
     def _require_job_access(self, session: Session, job_id: str):
-        require(isinstance(job_id, str) and job_id in session.authorized_jobs, "JOB_EXPIRED")
+        with self.lock:
+            require(isinstance(job_id, str) and job_id in session.authorized_jobs, "JOB_EXPIRED")
 
     def _dispatch(self, session: Session, op: str, args: dict):
         from .tools import transcript
@@ -399,14 +449,15 @@ class Broker:
             media_mode = args.get("media_mode")
             quality = args.get("quality")
             require(isinstance(refresh_media, bool), BAD)
-            brief = self.manager.watch(url, refresh_media, media_mode=media_mode, quality=quality)
-            jid = brief["job_id"]
+            # Atomic watch + subscribe under consistent lock order (Broker.lock -> Manager.lock).
             with self.lock:
+                brief = self.manager.watch(url, refresh_media, media_mode=media_mode, quality=quality)
+                jid = brief["job_id"]
                 session.authorized_jobs.add(jid)
                 if brief.get("state") not in FINAL:
                     session.subscriptions.add(jid)
                     self.job_subscribers.setdefault(jid, set()).add(session.id)
-            return brief
+                return brief
 
         if op == "get_job_status":
             jid = args.get("job_id")
@@ -424,8 +475,9 @@ class Broker:
 
         if op == "cancel_job":
             jid = args.get("job_id")
-            self._require_job_access(session, jid)
+            # Atomic unsubscribe + conditional cancel under Broker.lock -> Manager.lock.
             with self.lock:
+                self._require_job_access(session, jid)
                 session.subscriptions.discard(jid)
                 subs = self.job_subscribers.get(jid)
                 if subs is not None:
@@ -433,11 +485,11 @@ class Broker:
                     if not subs:
                         self.job_subscribers.pop(jid, None)
                 remaining = len(self.job_subscribers.get(jid, ()))
-            if remaining > 0:
-                # Other clients still depend on this shared job; only detach this caller.
-                st = self.manager.status(jid)
-                return {"job_id": jid, "state": st["state"]}
-            return self.manager.cancel(jid)
+                if remaining > 0:
+                    # Other clients still depend on this shared job; only detach this caller.
+                    st = self.manager.status(jid)
+                    return {"job_id": jid, "state": st["state"]}
+                return self.manager.cancel(jid)
 
         if op == "get_transcript":
             jid = args.get("job_id")
@@ -458,17 +510,12 @@ class Broker:
             resolution = args.get("resolution", 960)
             require(isinstance(max_frames, int) and 1 <= max_frames <= 12, BAD)
             require(isinstance(resolution, int) and 160 <= resolution <= 1920, BAD)
-            lease_id = self.manager.acquire_read_lease(jid, ttl=30.0)
+            items, lease_id = prepare_frames_metadata(
+                self.manager, jid, timestamps, interval, max_frames, resolution, lease_ttl=30.0
+            )
             with self.lock:
                 session.leases.add((jid, lease_id))
-            try:
-                items = prepare_frames_metadata(self.manager, jid, timestamps, interval, max_frames, resolution)
-                return {"job_id": jid, "lease_id": lease_id, "frames": items}
-            except Exception:
-                with self.lock:
-                    session.leases.discard((jid, lease_id))
-                self.manager.release_read_lease(jid, lease_id)
-                raise
+            return {"job_id": jid, "lease_id": lease_id, "frames": items}
 
         if op == "release_lease":
             jid = args.get("job_id")
@@ -476,8 +523,11 @@ class Broker:
             self._require_job_access(session, jid)
             require(isinstance(lease_id, str) and lease_id, BAD)
             with self.lock:
-                session.leases.discard((jid, lease_id))
-            self.manager.release_read_lease(jid, lease_id)
+                owned_lease = (jid, lease_id) in session.leases
+                if owned_lease:
+                    session.leases.discard((jid, lease_id))
+                    self.manager.release_read_lease(jid, lease_id)
+            require(owned_lease, "JOB_EXPIRED")
             return {"ok": True}
 
         if op == "export_media":
@@ -491,28 +541,25 @@ class Broker:
         raise Failure(BAD)
 
     def _cleanup_session(self, session: Session):
-        to_cancel = []
-        leases = []
+        # Atomic unsubscribe + conditional cancel under Broker.lock -> Manager.lock.
         with self.lock:
             self.sessions.pop(session.id, None)
             leases = list(session.leases)
             session.leases.clear()
+            for jid, lease_id in leases:
+                with contextlib.suppress(Exception):
+                    self.manager.release_read_lease(jid, lease_id)
             for jid in list(session.subscriptions):
                 subs = self.job_subscribers.get(jid)
                 if subs is not None:
                     subs.discard(session.id)
                     if not subs:
                         self.job_subscribers.pop(jid, None)
-                        to_cancel.append(jid)
+                        with contextlib.suppress(Exception):
+                            st = self.manager.status(jid)
+                            if st.get("state") not in FINAL:
+                                self.manager.cancel(jid)
             session.subscriptions.clear()
-        for jid, lease_id in leases:
-            with contextlib.suppress(Exception):
-                self.manager.release_read_lease(jid, lease_id)
-        for jid in to_cancel:
-            with contextlib.suppress(Exception):
-                st = self.manager.status(jid)
-                if st.get("state") not in FINAL:
-                    self.manager.cancel(jid)
 
     def run_forever(self):
         """Block until idle timeout expires or stop is set, then shut down cleanly."""
@@ -546,6 +593,11 @@ class Broker:
         if self._accept_handle is not None:
             with contextlib.suppress(Exception):
                 self._accept_handle.Close()
+        with self.lock:
+            active_handles = list(self._client_handles)
+        for ch in active_handles:
+            with contextlib.suppress(Exception):
+                ipc.cancel_pipe_io(ch)
         self._accept_thread.join(2)
         self.manager.shutdown()
 
@@ -553,10 +605,18 @@ class Broker:
 class BrokerClient:
     """Per-MCP-process client that connects to (or auto-starts) the local shared Broker."""
 
-    def __init__(self, cfg: Config, *, auto_start: bool = True, connect_timeout: float = 12.0):
+    def __init__(
+        self,
+        cfg: Config,
+        *,
+        auto_start: bool = True,
+        connect_timeout: float = 12.0,
+        io_timeout_ms: int = 30000,
+    ):
         self.cfg = cfg
         self.auto_start = auto_start
         self.connect_timeout = connect_timeout
+        self.io_timeout_ms = max(100, int(io_timeout_ms))
         self.fingerprint = config_fingerprint(cfg)
         self.base = cfg.workspace / ("jobs-chrome" if browser() == "Chrome" else "jobs")
         self._lock = threading.RLock()
@@ -568,15 +628,20 @@ class BrokerClient:
 
     def _try_handshake(self, timeout_ms: int = 300):
         h = ipc.connect_pipe(ipc.client_address(), timeout_ms=timeout_ms)
+        io_ms = min(self.io_timeout_ms, max(2000, int(timeout_ms)))
         try:
-            ipc.write_pipe(h, {
-                "v": 1,
-                "type": "HELLO",
-                "protocol": BROKER_PROTOCOL_VERSION,
-                "client_pid": os.getpid(),
-                "config_fingerprint": self.fingerprint,
-            })
-            reply = ipc.read_pipe(h)
+            ipc.write_pipe(
+                h,
+                {
+                    "v": 1,
+                    "type": "HELLO",
+                    "protocol": BROKER_PROTOCOL_VERSION,
+                    "client_pid": os.getpid(),
+                    "config_fingerprint": self.fingerprint,
+                },
+                timeout_ms=io_ms,
+            )
+            reply = ipc.read_pipe(h, timeout_ms=io_ms)
             if not isinstance(reply, dict):
                 raise Failure("BRIDGE_PIPE_ERROR")
             if reply.get("type") == "HELLO_ERR":
@@ -592,14 +657,16 @@ class BrokerClient:
             raise
 
     def _check_legacy_conflict(self):
-        """Raise BRIDGE_LEGACY_CONFLICT if a legacy exclusive MCP owns the main pipe."""
+        """Raise BRIDGE_LEGACY_CONFLICT only when a legacy exclusive MCP is confirmed on the main pipe."""
         if not ipc._pipe_exists(ipc.address()):
             return
         if ipc._pipe_exists(ipc.client_address()):
             return
         st = ipc.probe_status(self.cfg.extension, timeout_ms=500)
-        if st.get("mode") != "broker":
+        if st.get("mode") == "legacy":
             raise Failure("BRIDGE_LEGACY_CONFLICT")
+        if st.get("state") == "permission":
+            raise Failure("BRIDGE_PERMISSION")
 
     def _ensure_connected(self):
         with self._lock:
@@ -620,7 +687,7 @@ class BrokerClient:
                 raise Failure("BRIDGE_OFFLINE")
 
             # Coordinated cold start under per-pipe named mutex.
-            with _startup_mutex(ipc.address()):
+            with _startup_mutex(ipc.address()) as acquired:
                 try:
                     self._try_handshake(timeout_ms=250)
                     return
@@ -631,6 +698,8 @@ class BrokerClient:
                     pass
 
                 self._check_legacy_conflict()
+                if not acquired:
+                    raise Failure("BROKER_START_FAILED")
                 spawn_broker_process()
                 deadline = time.monotonic() + self.connect_timeout
                 last_err = None
@@ -662,9 +731,14 @@ class BrokerClient:
                 self._ensure_connected()
                 self._req_seq += 1
                 req_id = self._req_seq
+                read_ms = max(self.io_timeout_ms, 120000) if op in ("get_frames", "export_media") else self.io_timeout_ms
                 try:
-                    ipc.write_pipe(self._handle, {"v": 1, "type": "CALL", "id": req_id, "op": op, "args": args or {}})
-                    reply = ipc.read_pipe(self._handle)
+                    ipc.write_pipe(
+                        self._handle,
+                        {"v": 1, "type": "CALL", "id": req_id, "op": op, "args": args or {}},
+                        timeout_ms=self.io_timeout_ms,
+                    )
+                    reply = ipc.read_pipe(self._handle, timeout_ms=read_ms)
                 except Exception:
                     self._drop_connection()
                     if attempt == 1 and retry_on_disconnect and self.auto_start:

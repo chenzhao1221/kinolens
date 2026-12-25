@@ -351,18 +351,20 @@ def test_h3_refresh_pins_source_transcript_against_sweep_and_forbids_silent_inde
         })
         st1 = wait_final(m, jid1)
         assert st1["state"] == "READY"
-        # Step 2: Start refresh_media=True; source job MUST be pinned with a lease
+        # Step 2: Start refresh_media=True; verified transcript is snapshotted without pinning jid1
         res2 = m.watch(BILI_URL, refresh_media=True)
         jid2 = res2["job_id"]
         m.link.out.get(timeout=5)
-        assert m.tasks[jid1].has_active_leases() is True
+        assert m.tasks[jid1].has_active_leases() is False
+        assert m.tasks[jid2].reuse_transcript_snapshot is not None
 
-        # Make jid1 look expired/old and trigger sweep() while refresh is in-flight -> jid1 MUST survive!
+        # Make jid1 look expired/old and trigger sweep() while refresh is in-flight -> jid1 CAN be evicted,
+        # yet jid2 still preserves the snapshotted transcript without losing it!
         m.tasks[jid1].used = time.time() - cfg.ttl - 100
         m.sweep()
-        assert jid1 in m.tasks
+        assert jid1 not in m.tasks
 
-        # Complete refresh -> reuses transcript without running ASR and releases lease afterwards
+        # Complete refresh -> reuses snapshotted transcript without running ASR
         dl = cfg.downloads / "agent-video-bridge" / jid2
         v2, _ = make_split_tracks(dl)
         m.link.inbox.put({
@@ -377,15 +379,11 @@ def test_h3_refresh_pins_source_transcript_against_sweep_and_forbids_silent_inde
         assert st2["state"] == "READY"
         assert asr_calls == []
         assert st2["excerpt"] == "受保护的旧字幕"
-        # Once refresh finishes and releases the lease, old jid1 is eligible for sweep eviction
-        assert jid1 not in m.tasks or not m.tasks[jid1].has_active_leases()
 
-        # Step 3: If source manifest is corrupt/unreadable during refresh, MUST fail explicitly (INDEX_FAILED),
-        # never silently fall back to index()!
-        (m.base / jid2 / "index" / "manifest.json").unlink()
+        # Step 3: If reuse fails at indexing time (e.g. CID changed mid-refresh), MUST fail explicitly
+        # with INDEX_FAILED and never silently fall back to index()!
         m.tasks[jid2].media_expires_at = time.time() - 10
         m.tasks[jid2].media_state = "expired"
-        (m.base / jid1 / "index" / "manifest.json").unlink(missing_ok=True)
         res3 = m.watch(BILI_URL, refresh_media=True)
         jid3 = res3["job_id"]
         m.link.out.get(timeout=5)
@@ -394,10 +392,10 @@ def test_h3_refresh_pins_source_transcript_against_sweep_and_forbids_silent_inde
         m.link.inbox.put({
             "type": "FILE_READY",
             "key": BILI_KEY,
-            "cid": BILI_CID,
+            "cid": "999999999",
             "title": "防回退测试",
             "duration": 24.0,
-            "files": [{"path": str(v3), "name": "video.m4s", "bytes": v3.stat().st_size, "id": 2, "cid": BILI_CID}],
+            "files": [{"path": str(v3), "name": "video.m4s", "bytes": v3.stat().st_size, "id": 2, "cid": "999999999"}],
         })
         st3 = wait_final(m, jid3)
         assert st3["state"] == "FAILED"
@@ -459,3 +457,94 @@ def test_h4_m3_l1_diag_allowlist_subtitle_bounds_and_terminal_media_state(mgr):
     st_c = wait_final(mgr, jid_c)
     assert st_c["state"] == "CANCELED"
     assert st_c["media_state"] == "canceled"
+
+
+def test_m5_empty_transcript_ready_cache_does_not_fail_upgrade(tmp_path):
+    """M5: READY cache with empty segments (silent/no-subtitle video) must not be set as reuse_transcript_from."""
+    cfg = Config(tmp_path / "downloads", tmp_path / "workspace", "a" * 32)
+    m = jobs.Manager(cfg, FakeLink())
+    try:
+        jid_empty = str(uuid.uuid4())
+        root = m.base / jid_empty
+        (root / "index").mkdir(parents=True, exist_ok=True)
+        (root / ".kinolens").write_text(jid_empty, encoding="utf-8")
+        src = root / "source.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 64)
+        info = {"duration": 10.0, "width": 640, "height": 360, "has_audio": False}
+        jobs._write_manifest_atomic(root, src, info, [], {"kind": "none"}, title="Silent")
+        t_empty = jobs.Task(
+            jid_empty, "", BILI_KEY, state="READY", title="Silent", cid=BILI_CID,
+            source=src, info=info, progress=1, media_mode="full", quality="360p",
+            media_expires_at=time.time() + 1800, media_state="available",
+        )
+        with m.lock:
+            m.tasks[jid_empty] = t_empty
+            m._persist(t_empty, t_empty.media_expires_at, {})
+
+        # Upgrading to 720p must NOT set reuse_transcript_from and must stay in full mode
+        up = m.watch(BILI_URL, quality="720p")
+        t_up = m.tasks[up["job_id"]]
+        assert t_up.reuse_transcript_from is None
+        assert t_up.reuse_transcript_snapshot is None
+        assert t_up.media_mode == "full"
+    finally:
+        m.shutdown()
+
+
+def test_m6_upgrade_under_tight_quota_evicts_old_media_and_reuses_transcript(tmp_path, monkeypatch):
+    """M6: Transcript snapshot lets sweep() evict old media under tight quota without false QUOTA_EXCEEDED."""
+    # Capacity 400KB; old media is 250KB; new download reserves 300KB -> fits only if old media can be evicted!
+    cfg = Config(tmp_path / "downloads", tmp_path / "workspace", "a" * 32, capacity=400_000)
+    m = jobs.Manager(cfg, FakeLink())
+    asr_calls = []
+    monkeypatch.setattr(m, "index", lambda *a, **kw: asr_calls.append(a))
+    try:
+        jid_old = str(uuid.uuid4())
+        root = m.base / jid_old
+        (root / "index").mkdir(parents=True, exist_ok=True)
+        (root / ".kinolens").write_text(jid_old, encoding="utf-8")
+        src = root / "source.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 250_000)
+        info = {"duration": 24.0, "width": 640, "height": 360, "has_audio": True}
+        jobs._write_manifest_atomic(
+            root, src, info,
+            [{"start": 0.5, "end": 3.0, "text": "高配额压力下仍可复用"}],
+            {"kind": "subtitle", "source_kind": "platform_manual", "provider": "bilibili", "language": "zh-CN", "count": 1},
+            title="TightQuota",
+        )
+        t_old = jobs.Task(
+            jid_old, "", BILI_KEY, state="READY", title="TightQuota", cid=BILI_CID,
+            source=src, info=info, progress=1, media_mode="full", quality="360p",
+            media_expires_at=time.time() + 1800, media_state="available",
+        )
+        with m.lock:
+            m.tasks[jid_old] = t_old
+            m._persist(t_old, t_old.media_expires_at, {})
+
+        # Start 720p upgrade -> snapshots transcript without pinning t_old
+        up = m.watch(BILI_URL, quality="720p")
+        jid_new = up["job_id"]
+        m.link.out.get(timeout=5)
+        assert not m.tasks[jid_old].has_active_leases()
+
+        # Simulate tight download reservation (300KB): sweep() MUST evict jid_old instead of raising QUOTA_EXCEEDED!
+        m.sweep(reserve=300_000)
+        assert jid_old not in m.tasks
+
+        # Complete upgrade -> still reuses snapshotted transcript with zero ASR!
+        dl = cfg.downloads / "agent-video-bridge" / jid_new
+        v2, _ = make_split_tracks(dl)
+        m.link.inbox.put({
+            "type": "FILE_READY",
+            "key": BILI_KEY,
+            "cid": BILI_CID,
+            "title": "TightQuota",
+            "duration": 24.0,
+            "files": [{"path": str(v2), "name": "video.m4s", "bytes": v2.stat().st_size, "id": 1, "cid": BILI_CID}],
+        })
+        st = wait_final(m, jid_new)
+        assert st["state"] == "READY"
+        assert asr_calls == []
+        assert st["excerpt"] == "高配额压力下仍可复用"
+    finally:
+        m.shutdown()

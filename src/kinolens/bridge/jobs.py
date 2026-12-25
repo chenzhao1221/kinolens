@@ -145,6 +145,7 @@ class Task:
     quality: str = "standard"
     reuse_transcript_from: str | None = None
     reuse_lease_id: str | None = None
+    reuse_transcript_snapshot: dict | None = None
     frames: dict = field(default_factory=dict)
     frame_lock: threading.Lock = field(default_factory=threading.Lock)
     leases: dict = field(default_factory=dict)
@@ -324,7 +325,7 @@ def clean(root):
         root.rmdir()
 
 
-def _task_satisfies(j, req_mode, req_quality, *, explicit_video=False):
+def _task_satisfies(j, req_mode, req_quality, *, explicit_video=False, explicit_quality=False):
     """Return True if Task j (READY or in-flight) satisfies requested media_mode and quality.
 
     - Downward compatibility: higher-resolution video satisfies lower-resolution requests;
@@ -358,9 +359,9 @@ def _task_satisfies(j, req_mode, req_quality, *, explicit_video=False):
         if short_edge > 0:
             if short_edge >= need_h:
                 return True
-            # Native source may be smaller than the requested quality tier; avoid re-fetching
-            # when the cached task already requested an equal or higher quality tier.
-            return policy.quality_min_height(j.quality) >= need_h
+            if not explicit_quality and req_quality in ("standard", "auto") and j.quality in ("standard", "auto"):
+                return True
+            return False
         return policy.quality_min_height(j.quality) >= need_h
 
     # In-flight task: must be acquiring video at >= requested quality tier.
@@ -476,6 +477,22 @@ class Manager:
             return latest is None or str(latest) == str(cached_cid)
         return True
 
+    def _load_reusable_transcript(self, cand):
+        """Return a verified non-empty transcript snapshot from READY task cand, or None."""
+        try:
+            m = manifest(self.base / cand.id, cand.source)
+        except Exception:
+            return None
+        segs = m.get("segments")
+        if not segs:
+            return None
+        return {
+            "segments": [dict(s) for s in segs],
+            "text_source": dict(m.get("text_source") or {}),
+            "key": cand.key,
+            "cid": cand.cid,
+        }
+
     def watch(self, url, refresh_media=False, media_mode=None, quality=None):
         canonical, key = page(url)
         if media_mode is not None:
@@ -489,7 +506,7 @@ class Manager:
         with self.lock:
             self.sweep()
             matches = []
-            reusable_transcript = None
+            reusable_candidates = []
             for j in list(self.tasks.values()):
                 if key:
                     matches_page = j.key == key
@@ -506,15 +523,13 @@ class Manager:
                             clean(self.base / j.id)
                         del self.tasks[j.id]
                     continue
-                satisfies = _task_satisfies(j, req_mode, req_quality, explicit_video=bool(refresh_media or media_mode in ('full', 'video_only') or quality is not None))
+                satisfies = _task_satisfies(j, req_mode, req_quality, explicit_video=bool(refresh_media or media_mode in ('full', 'video_only') or quality is not None), explicit_quality=(quality is not None))
                 if refresh_media and j.state == "READY" and not j.media_available():
-                    if reusable_transcript is None or j.used > reusable_transcript.used:
-                        reusable_transcript = j
+                    reusable_candidates.append(j)
                     continue
                 if not satisfies:
                     if j.state == "READY":
-                        if reusable_transcript is None or j.used > reusable_transcript.used:
-                            reusable_transcript = j
+                        reusable_candidates.append(j)
                     # Never interrupt an incompatible in-flight task (e.g. text_only or 360p);
                     # let it finish and queue the upgrade cleanly behind it.
                     continue
@@ -533,21 +548,25 @@ class Manager:
                 self._touch(j)
                 return j.brief()
             require(self.link.online.is_set(), "BRIDGE_OFFLINE")
-            # Reuse verified transcript on refresh or quality/mode upgrade without re-ASR.
+            # Reuse verified non-empty transcript via an in-memory snapshot so sweep() can still
+            # evict the old media file under quota pressure without losing the transcript.
             effective_mode = req_mode
             reuse_id = None
-            reuse_lease_id = None
-            if reusable_transcript is not None and req_mode in ("full", "video_only"):
-                reuse_id = reusable_transcript.id
-                reuse_lease_id = str(uuid.uuid4())
-                reusable_transcript.leases[reuse_lease_id] = float("inf")
-                if key and key.startswith("bili:") and media_mode in (None, "full"):
-                    effective_mode = "video_only"
+            reuse_snapshot = None
+            if reusable_candidates and req_mode in ("full", "video_only"):
+                for cand in sorted(reusable_candidates, key=lambda x: x.used, reverse=True):
+                    snap = self._load_reusable_transcript(cand)
+                    if snap is not None:
+                        reuse_id = cand.id
+                        reuse_snapshot = snap
+                        if key and key.startswith("bili:") and media_mode in (None, "full"):
+                            effective_mode = "video_only"
+                        break
             j = Task(
                 str(uuid.uuid4()), canonical, key, page_id=page_id,
                 media_mode=effective_mode, quality=req_quality,
                 reuse_transcript_from=reuse_id,
-                reuse_lease_id=reuse_lease_id,
+                reuse_transcript_snapshot=reuse_snapshot,
                 media_state="refreshing" if reuse_id else "pending",
             )
             self.tasks[j.id] = j
@@ -719,6 +738,19 @@ class Manager:
 
     def _try_reuse_transcript(self, j, root):
         """Reuse an already-verified transcript from a prior job for the same work/CID, skipping ASR."""
+        snap = j.reuse_transcript_snapshot
+        if snap is not None:
+            if j.key and snap.get("key") and snap["key"] != j.key:
+                return False
+            if j.key and j.key.startswith("bili:") and snap.get("cid") and j.cid and str(snap["cid"]) != str(j.cid):
+                return False
+            if not snap.get("segments"):
+                return False
+            _write_manifest_atomic(
+                root, j.source, j.info,
+                snap["segments"], snap["text_source"], title=j.title,
+            )
+            return True
         with self.lock:
             candidates = []
             if j.reuse_transcript_from:

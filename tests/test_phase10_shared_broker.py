@@ -846,3 +846,366 @@ def test_export_media_session_isolation_and_browser_pipe_isolation(tmp_path, mon
             c_other.shutdown()
     finally:
         brk.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Phase 10 Codex Review Regression Tests (H1, H2, M1-M4, M7, L1, L3)
+# ---------------------------------------------------------------------------
+
+def test_h1_atomic_watch_and_last_subscriber_cancel_race(tmp_path, monkeypatch):
+    """H1: Concurrent sole-subscriber cancel and new client watch must never kill the new subscriber's job."""
+    cfg_path, cfg = _write_test_config(tmp_path)
+    monkeypatch.setenv("KINOLENS_BRIDGE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", _unique_suffix("h1race"))
+
+    brk = broker.Broker(cfg, link=FakeLink(), idle_seconds=30)
+    try:
+        c_a = broker.BrokerClient(cfg, auto_start=False)
+        c_b = broker.BrokerClient(cfg, auto_start=False)
+        try:
+            for i in range(15):
+                url = f"https://www.douyin.com/video/77700{i:03d}"
+                r_a = c_a.watch(url)
+                jid_a = r_a["job_id"]
+                barrier = threading.Barrier(2)
+                b_out = {}
+
+                def _cancel_a():
+                    barrier.wait()
+                    c_a.cancel(jid_a)
+
+                def _watch_b():
+                    barrier.wait()
+                    b_out["res"] = c_b.watch(url)
+
+                t1 = threading.Thread(target=_cancel_a)
+                t2 = threading.Thread(target=_watch_b)
+                t1.start()
+                t2.start()
+                t1.join(timeout=10)
+                t2.join(timeout=10)
+
+                jid_b = b_out["res"]["job_id"]
+                st_b = c_b.status(jid_b)
+                # Whether B joined before A's cancel (same jid) or after A's cancel (new jid),
+                # B's subscribed job MUST NOT be canceled!
+                assert st_b["state"] != "CANCELED"
+                assert not brk.manager.tasks[jid_b].cancel.is_set()
+                c_b.cancel(jid_b)
+        finally:
+            c_a.shutdown()
+            c_b.shutdown()
+    finally:
+        brk.shutdown()
+
+
+def test_h2_high_res_request_does_not_match_lower_res_actual_cache():
+    """H2: Known actual dimensions govern _task_satisfies; 360p actual file cannot satisfy 720p/1080p even if j.quality='1080p'."""
+    t_360 = jobs.Task(
+        str(uuid.uuid4()), "", "dy:3601080", state="READY",
+        source=Path("source.mp4"),
+        info={"duration": 10.0, "width": 640, "height": 360, "has_audio": True},
+        media_mode="full", quality="1080p",
+        media_expires_at=time.time() + 1800, media_state="available",
+    )
+    # Mock media_available() since Path("source.mp4") is synthetic
+    t_360.media_available = lambda: True
+    assert jobs._task_satisfies(t_360, "full", "360p") is True
+    assert jobs._task_satisfies(t_360, "full", "720p") is False
+    assert jobs._task_satisfies(t_360, "full", "1080p") is False
+    assert jobs._task_satisfies(t_360, "full", "ocr") is False
+
+    # When actual dimensions are unknown (0x0), fallback to j.quality still works.
+    t_unknown = jobs.Task(
+        str(uuid.uuid4()), "", "dy:0001080", state="READY",
+        source=Path("source.mp4"),
+        info={"duration": 10.0, "width": 0, "height": 0, "has_audio": True},
+        media_mode="full", quality="1080p",
+        media_expires_at=time.time() + 1800, media_state="available",
+    )
+    t_unknown.media_available = lambda: True
+    assert jobs._task_satisfies(t_unknown, "full", "1080p") is True
+
+
+def test_m1_frame_lease_starts_after_extraction_finishes(tmp_path, monkeypatch):
+    """M1: Frame read lease must be acquired AFTER extraction completes and BEFORE releasing readers."""
+    cfg_path, cfg = _write_test_config(tmp_path)
+    mgr = jobs.Manager(cfg, FakeLink())
+    try:
+        jid = str(uuid.uuid4())
+        root = mgr.base / jid
+        (root / "index").mkdir(parents=True, exist_ok=True)
+        (root / ".kinolens").write_text(jid, encoding="utf-8")
+        src = root / "source.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 64)
+        info = {"duration": 10.0, "width": 640, "height": 360, "has_audio": True}
+        jobs._write_manifest_atomic(
+            root, src, info,
+            [{"start": 0.0, "end": 5.0, "text": "frame"}],
+            {"kind": "asr", "source_kind": "local_asr"}, title="LeaseTiming",
+        )
+        t_obj = jobs.Task(
+            jid, "", "dy:909090", state="READY", title="LeaseTiming",
+            source=src, info=info, progress=1, media_mode="full", quality="360p",
+            media_expires_at=time.time() + 1800, media_state="available",
+        )
+        with mgr.lock:
+            mgr.tasks[jid] = t_obj
+            mgr._persist(t_obj, t_obj.media_expires_at, {})
+
+        observed = {}
+
+        def _slow_extract(manager, j, t, width, path):
+            observed["readers_during"] = j.readers
+            observed["leases_during"] = dict(j.leases)
+            time.sleep(0.25)
+            path.write_bytes(b"\xff\xd8\xff\xd9")
+            meta = {"requested_sec": t, "actual_sec": t, "resolution": width}
+            manager.store_frame(j, path, meta)
+            observed["extract_done_at"] = time.time()
+            return meta
+
+        monkeypatch.setattr(broker, "_extract_frame_file", _slow_extract)
+        items, lease_id = broker.prepare_frames_metadata(mgr, jid, [1.0], None, 6, 640, lease_ttl=30.0)
+        assert len(items) == 1
+        assert observed["readers_during"] >= 1
+        assert observed["leases_during"] == {}
+        assert lease_id in t_obj.leases
+        assert t_obj.leases[lease_id] >= observed["extract_done_at"] + 29.0
+        assert t_obj.readers == 0
+    finally:
+        mgr.shutdown()
+
+
+def test_m2_release_lease_enforces_session_ownership(tmp_path, monkeypatch):
+    """M2: Session B subscribed to shared job cannot release Session A's frame read lease."""
+    cfg_path, cfg = _write_test_config(tmp_path)
+    monkeypatch.setenv("KINOLENS_BRIDGE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", _unique_suffix("m2lease"))
+
+    brk = broker.Broker(cfg, link=FakeLink(), idle_seconds=30)
+    try:
+        jid = str(uuid.uuid4())
+        root = brk.manager.base / jid
+        (root / "index").mkdir(parents=True, exist_ok=True)
+        (root / ".kinolens").write_text(jid, encoding="utf-8")
+        src = root / "source.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 64)
+        info = {"duration": 10.0, "width": 640, "height": 360, "has_audio": True}
+        jobs._write_manifest_atomic(
+            root, src, info,
+            [{"start": 0.0, "end": 5.0, "text": "shared"}],
+            {"kind": "asr", "source_kind": "local_asr"}, title="M2",
+        )
+        t_obj = jobs.Task(
+            jid, "", "dy:222222", state="READY", title="M2",
+            source=src, info=info, progress=1, media_mode="full", quality="360p",
+            media_expires_at=time.time() + 1800, media_state="available",
+        )
+        with brk.manager.lock:
+            brk.manager.tasks[jid] = t_obj
+            brk.manager._persist(t_obj, t_obj.media_expires_at, {})
+
+        def _fake_extract(manager, j, t, width, path):
+            path.write_bytes(b"\xff\xd8\xff\xd9")
+            meta = {"requested_sec": t, "actual_sec": t, "resolution": width}
+            manager.store_frame(j, path, meta)
+            return meta
+
+        monkeypatch.setattr(broker, "_extract_frame_file", _fake_extract)
+
+        c_a = broker.BrokerClient(cfg, auto_start=False)
+        c_b = broker.BrokerClient(cfg, auto_start=False)
+        try:
+            assert c_a.watch("https://www.douyin.com/video/222222", quality="360p")["job_id"] == jid
+            assert c_b.watch("https://www.douyin.com/video/222222", quality="360p")["job_id"] == jid
+            res = c_a.call("get_frames", {"job_id": jid, "timestamps": [1.0], "max_frames": 6, "resolution": 640})
+            lease_id = res["lease_id"]
+            assert lease_id in t_obj.leases
+
+            # Session B tries to release Session A's lease -> MUST fail and keep A's lease intact!
+            with pytest.raises(Failure) as exc:
+                c_b.call("release_lease", {"job_id": jid, "lease_id": lease_id})
+            assert exc.value.code == "JOB_EXPIRED"
+            assert lease_id in t_obj.leases
+
+            # Session A releases its own lease -> succeeds
+            assert c_a.call("release_lease", {"job_id": jid, "lease_id": lease_id}) == {"ok": True}
+            assert lease_id not in t_obj.leases
+        finally:
+            c_a.shutdown()
+            c_b.shutdown()
+    finally:
+        brk.shutdown()
+
+
+def test_m3_startup_mutex_timeout_does_not_spawn_broker(tmp_path, monkeypatch):
+    """M3: When _startup_mutex times out (acquired=False), client must not spawn a duplicate Broker."""
+    cfg_path, cfg = _write_test_config(tmp_path)
+    monkeypatch.setenv("KINOLENS_BRIDGE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", _unique_suffix("m3mutex"))
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def _timed_out_mutex(*a, **kw):
+        yield False
+
+    spawned = []
+    monkeypatch.setattr(broker, "_startup_mutex", _timed_out_mutex)
+    monkeypatch.setattr(broker, "spawn_broker_process", lambda *a, **kw: spawned.append(1))
+    monkeypatch.setattr(ipc, "_pipe_exists", lambda name: False)
+
+    with pytest.raises(Failure) as exc:
+        broker.BrokerClient(cfg, auto_start=True, connect_timeout=0.5)
+    assert exc.value.code == "BROKER_START_FAILED"
+    assert spawned == []
+
+
+def test_m4_pipe_io_deadlines_timeout_stalled_peer_and_half_frame(tmp_path, monkeypatch):
+    """M4: Stalled HELLO peer and stalled half-frame must time out cleanly without hanging Broker."""
+    cfg_path, cfg = _write_test_config(tmp_path)
+    monkeypatch.setenv("KINOLENS_BRIDGE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", _unique_suffix("m4timeout"))
+
+    brk = broker.Broker(cfg, link=FakeLink(), idle_seconds=30, handshake_timeout_ms=300, io_timeout_ms=300)
+    try:
+        # 1) Stalled handshake: connect and send nothing -> Broker closes after ~300ms
+        h_stall = ipc.connect_pipe(ipc.client_address(), timeout_ms=500)
+        try:
+            time.sleep(0.55)
+            with pytest.raises(Exception):
+                ipc.read_pipe(h_stall, timeout_ms=300)
+        finally:
+            h_stall.Close()
+
+        # 2) Half-frame after valid HELLO: send 4-byte length claiming 500 bytes, then stall -> session cleaned up
+        h_half = ipc.connect_pipe(ipc.client_address(), timeout_ms=500)
+        try:
+            ipc.write_pipe(h_half, {
+                "v": 1, "type": "HELLO", "protocol": broker.BROKER_PROTOCOL_VERSION,
+                "client_pid": os.getpid(), "config_fingerprint": broker.config_fingerprint(cfg),
+            }, timeout_ms=500)
+            ok = ipc.read_pipe(h_half, timeout_ms=500)
+            assert ok["type"] == "HELLO_OK"
+            import struct as _struct
+            import win32file as _wf
+            op = ipc.operation()
+            _wf.WriteFile(h_half, _struct.pack("=I", 500) + b"{", op)
+            _wf.GetOverlappedResult(h_half, op, True)
+            op.hEvent.Close()
+            time.sleep(0.6)
+            with brk.lock:
+                assert len(brk.sessions) == 0
+        finally:
+            h_half.Close()
+
+        # 3) Healthy client still connects and pings immediately
+        c = broker.BrokerClient(cfg, auto_start=False)
+        try:
+            assert c.call("ping")["ok"] is True
+        finally:
+            c.shutdown()
+    finally:
+        brk.shutdown()
+
+
+def test_m7_non_legacy_probe_errors_not_misclassified_as_legacy_conflict(tmp_path, monkeypatch):
+    """M7: Only confirmed mode=='legacy' raises BRIDGE_LEGACY_CONFLICT; timeout/error probes do not."""
+    cfg_path, cfg = _write_test_config(tmp_path)
+    client = object.__new__(broker.BrokerClient)
+    client.cfg = cfg
+
+    monkeypatch.setattr(ipc, "_pipe_exists", lambda name: name == ipc.address())
+
+    # Timeout / unconfirmed -> must NOT raise BRIDGE_LEGACY_CONFLICT
+    monkeypatch.setattr(ipc, "probe_status", lambda ext, timeout_ms=500: {"state": "unconfirmed", "reason": "status query timed out"})
+    client._check_legacy_conflict()
+
+    # Transient pipe error -> must NOT raise BRIDGE_LEGACY_CONFLICT
+    monkeypatch.setattr(ipc, "probe_status", lambda ext, timeout_ms=500: {"state": "error", "reason": "transient"})
+    client._check_legacy_conflict()
+
+    # Permission error -> raises BRIDGE_PERMISSION (not legacy conflict)
+    monkeypatch.setattr(ipc, "probe_status", lambda ext, timeout_ms=500: {"state": "permission", "reason": "denied"})
+    with pytest.raises(Failure) as exc_perm:
+        client._check_legacy_conflict()
+    assert exc_perm.value.code == "BRIDGE_PERMISSION"
+
+    # Confirmed legacy -> raises BRIDGE_LEGACY_CONFLICT
+    monkeypatch.setattr(ipc, "probe_status", lambda ext, timeout_ms=500: {"state": "online", "mode": "legacy"})
+    with pytest.raises(Failure) as exc_leg:
+        client._check_legacy_conflict()
+    assert exc_leg.value.code == "BRIDGE_LEGACY_CONFLICT"
+
+
+def test_l1_custom_pipe_suffix_namespaced_no_browser_or_control_collision(monkeypatch):
+    """L1: KINOLENS_BRIDGE_PIPE_SUFFIX is namespaced under .instance.<suffix> so it cannot collide with chrome/client/status."""
+    monkeypatch.delenv("KINOLENS_BRIDGE_PIPE_SUFFIX", raising=False)
+    monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", "Edge")
+    edge_default = ipc.address()
+    edge_client = ipc.client_address()
+    edge_status = ipc.status_address()
+
+    monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", "Chrome")
+    chrome_default = ipc.address()
+
+    monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", "Edge")
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", "chrome")
+    edge_suf_chrome = ipc.address()
+    assert ".instance.chrome" in edge_suf_chrome
+    assert edge_suf_chrome != chrome_default
+
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", "client")
+    assert ipc.address() != edge_client
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", "status")
+    assert ipc.address() != edge_status
+    assert edge_default.endswith(ipc.address().split(".instance.")[0].split("com.kinolens.bridge.")[-1])
+
+
+def test_l3_export_media_requires_both_startup_and_live_config(tmp_path, monkeypatch):
+    """L3: Enabling allow_media_export in config after Broker started disabled still fails until restart."""
+    cfg_path, cfg = _write_test_config(tmp_path, allow_export=False)
+    monkeypatch.setenv("KINOLENS_BRIDGE_CONFIG", str(cfg_path))
+    monkeypatch.setenv("KINOLENS_BRIDGE_PIPE_SUFFIX", _unique_suffix("l3export"))
+
+    brk = broker.Broker(cfg, link=FakeLink(), idle_seconds=30)
+    try:
+        jid = str(uuid.uuid4())
+        root = brk.manager.base / jid
+        (root / "index").mkdir(parents=True, exist_ok=True)
+        (root / ".kinolens").write_text(jid, encoding="utf-8")
+        src = root / "source.mp4"
+        src.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 64)
+        info = {"duration": 5.0, "width": 640, "height": 360, "has_audio": True}
+        jobs._write_manifest_atomic(
+            root, src, info,
+            [{"start": 0.0, "end": 5.0, "text": "l3"}],
+            {"kind": "asr", "source_kind": "local_asr"}, title="L3",
+        )
+        t_obj = jobs.Task(
+            jid, "", "dy:333333", state="READY", title="L3",
+            source=src, info=info, progress=1, media_mode="full", quality="360p",
+            media_expires_at=time.time() + 1800, media_state="available",
+        )
+        with brk.manager.lock:
+            brk.manager.tasks[jid] = t_obj
+            brk.manager._persist(t_obj, t_obj.media_expires_at, {})
+
+        # Hot-enable allow_media_export on disk while Broker was started with allow_export=False
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        raw["allow_media_export"] = True
+        cfg_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        out_dir = tmp_path / "l3_out"
+        out_dir.mkdir()
+        c = broker.BrokerClient(cfg, auto_start=False)
+        try:
+            assert c.watch("https://www.douyin.com/video/333333", quality="360p")["job_id"] == jid
+            with pytest.raises(Failure) as exc:
+                c.export_media(jid, str(out_dir), True)
+            assert exc.value.code == "EXPORT_DISABLED"
+        finally:
+            c.shutdown()
+    finally:
+        brk.shutdown()

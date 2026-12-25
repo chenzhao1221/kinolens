@@ -1,4 +1,6 @@
 """One local Windows pipe, DACL restricted to the interactive user's SID."""
+import contextlib
+import ctypes
 import json
 import os
 import queue
@@ -49,7 +51,7 @@ def _pipe_suffix():
         return ""
     import re
     require(bool(re.fullmatch(r"[A-Za-z0-9._-]{1,48}", raw)), "BRIDGE_PIPE_ERROR")
-    return "." + raw
+    return ".instance." + raw
 
 
 def address():
@@ -176,22 +178,91 @@ def operation():
     return op
 
 
-def read_pipe(h):
+def cancel_pipe_io(h):
+    """Best-effort cancel of pending overlapped I/O on a Windows pipe handle."""
     import win32file as f
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CancelIoEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.CancelIoEx.restype = ctypes.c_int
+        if kernel32.CancelIoEx(int(h), None):
+            return
+    except Exception:
+        pass
+    with contextlib.suppress(Exception):
+        f.CancelIo(h)
+
+
+def _wait_overlapped(h, op, hr, deadline, label):
+    import win32event
+    import win32file as f
+    try:
+        if deadline is not None and hr == 997:  # ERROR_IO_PENDING
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                cancel_pipe_io(h)
+                with contextlib.suppress(Exception):
+                    f.GetOverlappedResult(h, op, True)
+                raise TimeoutError(f"pipe {label} timed out")
+            wait_res = win32event.WaitForSingleObject(op.hEvent, max(1, int(rem * 1000)))
+            if wait_res == win32event.WAIT_TIMEOUT:
+                cancel_pipe_io(h)
+                with contextlib.suppress(Exception):
+                    f.GetOverlappedResult(h, op, True)
+                raise TimeoutError(f"pipe {label} timed out")
+        return f.GetOverlappedResult(h, op, True)
+    finally:
+        with contextlib.suppress(Exception):
+            op.hEvent.Close()
+
+
+def read_pipe(h, timeout_ms=None, body_timeout_ms=None):
+    import win32file as f
+    deadline = (
+        time.monotonic() + max(0.001, float(timeout_ms) / 1000.0)
+        if timeout_ms is not None
+        else None
+    )
+    started = False
+
     def read(n):
+        nonlocal deadline, started
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("pipe read timed out")
         op = operation()
-        _, buf = f.ReadFile(h, min(n, 65536), op)
-        length = f.GetOverlappedResult(h, op, True)
+        try:
+            hr, buf = f.ReadFile(h, min(n, 65536), op)
+        except Exception:
+            with contextlib.suppress(Exception):
+                op.hEvent.Close()
+            raise
+        length = _wait_overlapped(h, op, hr, deadline, "read")
+        if not started and length > 0:
+            started = True
+            if deadline is None and body_timeout_ms is not None:
+                deadline = time.monotonic() + max(0.001, float(body_timeout_ms) / 1000.0)
         return buf[:length]
+
     return receive(read)
 
 
-def write_pipe(h, msg):
+def write_pipe(h, msg, timeout_ms=None):
     import win32file as f
     b = encode(msg)
+    deadline = (
+        time.monotonic() + max(0.001, float(timeout_ms) / 1000.0)
+        if timeout_ms is not None
+        else None
+    )
     op = operation()
-    f.WriteFile(h, b, op)
-    require(f.GetOverlappedResult(h, op, True) == len(b))
+    try:
+        hr, _ = f.WriteFile(h, b, op)
+    except Exception:
+        with contextlib.suppress(Exception):
+            op.hEvent.Close()
+        raise
+    written = _wait_overlapped(h, op, hr, deadline, "write")
+    require(written == len(b))
 
 
 class Link:
@@ -384,23 +455,14 @@ def probe_status(extension=None, timeout_ms=1000):
         descriptor = sec.GetSecurityInfo(handle, sec.SE_KERNEL_OBJECT, sec.OWNER_SECURITY_INFORMATION)
         if descriptor.GetSecurityDescriptorOwner() != identity():
             return {"state": "permission", "reason": "status pipe owner mismatch"}
-        write_pipe(handle, {"v": 1, "type": "STATUS"})
-        box = {}
-
-        def _reader():
-            try:
-                box["reply"] = read_pipe(handle)
-            except Exception as err:  # noqa: BLE001
-                box["err"] = err
-
-        worker = threading.Thread(target=_reader, daemon=True)
-        worker.start()
-        worker.join(max(0.05, int(timeout_ms) / 1000.0))
-        if worker.is_alive():
+        io_ms = max(50, int(timeout_ms))
+        try:
+            write_pipe(handle, {"v": 1, "type": "STATUS"}, timeout_ms=io_ms)
+            reply = read_pipe(handle, timeout_ms=io_ms)
+        except TimeoutError:
             return {"state": "unconfirmed", "reason": "status query timed out"}
-        if "err" in box:
-            return {"state": "error", "reason": f"{type(box['err']).__name__}: {box['err']}"}
-        reply = box.get("reply")
+        except Exception as err:  # noqa: BLE001
+            return {"state": "error", "reason": f"{type(err).__name__}: {err}"}
         if not isinstance(reply, dict) or reply.get("v") != 1 or reply.get("type") != "STATUS":
             return {"state": "unconfirmed", "reason": "invalid status reply"}
         if extension is not None and reply.get("extension") != extension:
