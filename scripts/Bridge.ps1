@@ -98,8 +98,8 @@ else {
 if (!(Test-Path -LiteralPath "$stage\sniffer.mjs" -PathType Leaf)) { $missing += 'updated extension (run Prepare)' }
 & $Python -c "from yueying import ffm; import subprocess; subprocess.run([ffm.ffmpeg_exe(),'-version'],stdout=subprocess.DEVNULL,check=True)"
 if ($LASTEXITCODE) { $missing += 'FFmpeg' }
-& $Python -c "from yueying.vulkan.backend import is_ready; import os,sys; sys.exit(not is_ready(os.getenv('YUEYING_MODEL','large-v3-turbo')))"
-if ($LASTEXITCODE) { $missing += 'whisper-cli / GGML model' }
+& $Python -c "import importlib.util,os,sys; from yueying.vulkan.backend import is_ready; ready=is_ready(os.getenv('YUEYING_MODEL','large-v3-turbo')) or importlib.util.find_spec('faster_whisper') is not None; sys.exit(not ready)"
+if ($LASTEXITCODE) { $missing += 'ASR backend (whisper-cli/GGML or faster-whisper)' }
 $savedBrowser = $env:YUEYING_BRIDGE_BROWSER
 $env:YUEYING_BRIDGE_BROWSER = $Browser
 & $Python -m yueying.mcp_server --browser --check

@@ -1,7 +1,9 @@
 """Safe, offline checks for Bridge.ps1 browser selection. Never runs Install/Uninstall against a real registry."""
 import os
+import re
 import shutil
 import subprocess
+import sys
 import types
 from pathlib import Path
 
@@ -88,6 +90,57 @@ def test_chrome_install_missing_arguments_fails_before_registry_write():
     out = p.stdout + p.stderr
     assert "Supply -ExtensionId from Chrome" in out
     assert "from Edge" not in out
+
+
+ASR_PROMPT = "ASR backend (whisper-cli/GGML or faster-whisper)"
+
+
+def _asr_check_code():
+    text = script_text()
+    match = re.search(r'&\s*\$Python\s+-c\s+"([^"]*faster_whisper[^"]*)"', text)
+    assert match, "Bridge.ps1 ASR readiness check not found"
+    return match.group(1)
+
+
+@pytest.mark.parametrize(
+    "vulkan_ready,faster_whisper_installed,expected_exit",
+    [
+        ("1", False, 0),
+        ("0", True, 0),
+        ("0", False, 1),
+    ],
+)
+def test_asr_readiness_accepts_vulkan_or_faster_whisper(tmp_path, vulkan_ready, faster_whisper_installed, expected_exit):
+    stub = tmp_path / "stub"
+    pkg = stub / "yueying" / "vulkan"
+    pkg.mkdir(parents=True)
+    (stub / "yueying" / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "backend.py").write_text(
+        "import os\n"
+        "def is_ready(model):\n"
+        "    return os.environ.get('STUB_VULKAN_READY') == '1'\n",
+        encoding="utf-8",
+    )
+    if faster_whisper_installed:
+        (stub / "faster_whisper.py").write_text("", encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=str(stub), STUB_VULKAN_READY=vulkan_ready)
+    p = subprocess.run(
+        # -S isolates from site-packages so only the stub faster_whisper (if any) is visible.
+        [sys.executable, "-S", "-c", _asr_check_code()],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert p.returncode == expected_exit, p.stdout + p.stderr
+
+
+def test_asr_failure_prompt_is_clear():
+    text = script_text()
+    assert f"if ($LASTEXITCODE) {{ $missing += '{ASR_PROMPT}' }}" in text
+    assert "whisper-cli / GGML model" not in text
 
 
 def test_serve_check_prints_selected_browser_handshake(monkeypatch, capsys):
