@@ -1,12 +1,33 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {choose,keyOf,mediaURL} from "../extension/adapters/select.mjs"
+import {observe} from "../extension/sniffer.mjs"
 import {parse,stream,get} from "../extension/hls.mjs"
 
 const url = "https://test-streams.mux.dev/test/vod.m3u8"
 const playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST"
 const p = {href:"https://www.douyin.com/video/123", src:"https://a.douyinvod.com/ok.mp4",
            width:100, height:100, duration:1, title:"Title"}
+function captured(url, headers = {}) {
+  const job = {tabId:1, observed:new Map(), seenHosts:new Set()}
+  observe(job,{tabId:1, url, statusCode:200, type:"xmlhttprequest",
+    responseHeaders:Object.entries(headers).map(([name,value]) => ({name,value}))})
+  return job.observed.get(url)
+}
+
+test("attachment-only direct and HLS hints still require a matching unencrypted player", () => {
+  const src = "https://www.douyin.com/opaque"
+  const rows = [captured(src, {"Content-Disposition":"inline; filename=clip.webm"})]
+  assert.equal(choose("dy:123",{...p,src},rows).files[0].name,"raw.webm")
+  assert.throws(()=>choose("dy:123",p,rows),/AMBIGUOUS/)
+  assert.throws(()=>choose("dy:123",{...p,src,encrypted:true},rows),/UNSUPPORTED/)
+  const master = "https://test-streams.mux.dev/vod/opaque"
+  const player = {...p,href:"https://hlsjs.video-dev.org/demo/",src:"blob:https://hlsjs.video-dev.org/abc"}
+  const hls = [captured(master, {"Content-Disposition":"attachment; filename=master.m3u8"})]
+  assert.equal(choose("mux:player",player,hls).url,master)
+  assert.throws(()=>choose("mux:player",player,[...hls,captured(url)]),/AMBIGUOUS/)
+})
+
 test("exact active video only, never preloads or blobs", () => {
   const rows = [{url:"https://a.douyinvod.com/big.mp4", size:1e9},{url:p.src,size:10,requestHeaders:{Cookie:"private"}}]
   const plan = choose("dy:123",p,rows)
@@ -22,7 +43,7 @@ test("Bilibili single play record bound to page and CID", () => {
   const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=2"
   const video = ["https://up.bilivideo.com/77-100.m4s"], audio = ["https://up.bilivideo.com/77-200.m4s"]
   const bad = ["https://up.bilivideo.com/79-200.m4s"]
-  const rows = [...video,...audio,...bad].map(url=>({url}))
+  const rows = [...video,...audio,...bad].map(url=>captured(url))
   const cur = {...p, href, bv, cid:"77",current:"77",video,audio}
   assert.equal(choose(keyOf(href),cur,rows).meta.cid,"77")
   for(const mod of [{audio:bad},{current:"78"},{playCid:"80"},{audio:[]},{href:href.replace("p=2","p=1")}])

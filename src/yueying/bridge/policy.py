@@ -15,8 +15,6 @@ MESSAGES = {
     "DOMAIN_NOT_ALLOWED": "只接受受支持站点的 HTTPS 视频页面。",
     "BRIDGE_OFFLINE": "请打开 Edge，检查扩展和当前用户的 Native Host 注册。",
     "BRIDGE_BUSY": "当前用户已有一个浏览器模式实例。",
-    "CAT_CATCH_UNAVAILABLE": "请安装或启用猫抓，并核对扩展 ID。",
-    "CAT_CATCH_TIMEOUT": "猫抓没有响应，请检查扩展。",
     "AMBIGUOUS_MEDIA": "无法确认当前作品或音视频轨归属。",
     "FAILED_SNIFF_TIMEOUT": "未找到目标媒体，请检查后台播放权限。",
     "UNSUPPORTED_STREAM_TYPE": "不支持这种播放清单、加密或直播。",
@@ -40,7 +38,7 @@ MESSAGES = {
     "TIMEOUT": "处理超时，请检查浏览器和本地工具。",
 }
 RETRY = {"NETWORK_TEMPORARY", "BRIDGE_OFFLINE", "INTERRUPTED_BROWSER_CLOSED",
-         "FAILED_SNIFF_TIMEOUT", "CAT_CATCH_TIMEOUT", "TIMEOUT", "NOT_READY"}
+         "FAILED_SNIFF_TIMEOUT", "TIMEOUT", "NOT_READY"}
 
 
 class Failure(Exception):

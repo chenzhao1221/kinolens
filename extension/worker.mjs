@@ -1,4 +1,4 @@
-import {CAT_ID} from "./config.mjs"
+import {observe} from "./sniffer.mjs"
 import {choose, inspectPlayer, keyOf, fail, ensure} from "./adapters/select.mjs"
 import {stream} from "./hls.mjs"
 
@@ -7,7 +7,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const matched = (j, m) => j && j.job_id === m.job_id && j.attempt === m.attempt
 const ruleIds = [7101, 7102, 7103]
 const dnr = chrome.declarativeNetRequest
-const codes = new Set(["DOMAIN_NOT_ALLOWED","CAT_CATCH_UNAVAILABLE","CAT_CATCH_TIMEOUT",
+const codes = new Set(["DOMAIN_NOT_ALLOWED",
   "AMBIGUOUS_MEDIA","UNSUPPORTED_STREAM_TYPE","FAILED_DOWNLOAD_AUTH","FAILED_INTEGRITY_CHECK",
   "FAILED_SNIFF_TIMEOUT","HANDOFF_REJECTED","QUOTA_EXCEEDED","NETWORK_TEMPORARY",
   "TAB_RELEASED","TIMEOUT","CANCELED","DOWNLOAD_FAILED"])
@@ -35,13 +35,6 @@ async function acknowledged(j, msg) {
   const promise = new Promise((resolve, reject) => { j.waiter = {resolve, reject, seq:msg.seq, type:msg.type} })
   send(j, msg)
   try { await bound(promise, 30000, "TIMEOUT") } finally { j.waiter = null }
-}
-async function cat(tabId) {
-  ensure(Number.isSafeInteger(tabId) && tabId > 0 && /^[a-p]{32}$/.test(CAT_ID), "CAT_CATCH_UNAVAILABLE")
-  const result = await bound(chrome.runtime.sendMessage(CAT_ID, {action:"getData", tabId})
-    .catch(() => fail("CAT_CATCH_UNAVAILABLE")), 3000, "CAT_CATCH_TIMEOUT")
-  ensure(result !== undefined, "CAT_CATCH_TIMEOUT")
-  return Array.isArray(result) ? result : []
 }
 function belongs(j, url) {
   if (url === "about:blank" && !j.landed) return true
@@ -132,12 +125,9 @@ async function sniff(j) {
   const end = Date.now() + 25000
   let ambiguous = false
   let lastErr = ''
-  let lastCatCount = 0
   do {
     await guard(j)
-    const catRows = await cat(j.tabId)
-    lastCatCount = catRows.length
-    const rows = j.observed.size ? [...catRows, ...j.observed.values()] : catRows
+    const rows = [...j.observed.values()]
     const curTab = rows.length ? null : await chrome.tabs.get(j.tabId).catch(() => null)
     if (rows.length || curTab?.status === "complete") {
       if (rows.length) ambiguous = true
@@ -168,7 +158,7 @@ async function sniff(j) {
   }))
   const allHosts = [...(j.seenHosts || [])].slice(0, 20)
   send(j, {type:'DIAG', diag:{
-    tabStatus: tab?.status || '', catCount: lastCatCount, obsCount: j.observed.size,
+    tabStatus: tab?.status || '', obsCount: j.observed.size,
     obsSummary, allHosts, lastErr, dom: diagProbe?.result || null
   }})
   fail(ambiguous ? 'AMBIGUOUS_MEDIA' : 'FAILED_SNIFF_TIMEOUT')
@@ -325,17 +315,5 @@ chrome.storage.local.get("task").then(async ({task}) => {
   connect()
 })
 
-chrome.webRequest?.onResponseStarted.addListener(d => {
-  if (!active || d.tabId !== active.tabId) return
-  if (!d.url?.startsWith('https://')) return
-  const host = safeHost(d.url)
-  if (host && active.seenHosts.size < 40) active.seenHosts.add(host)
-  if (active.observed.size >= 200 || d.statusCode < 200 || d.statusCode >= 300) return
-  const ct = d.responseHeaders?.find(h => h.name?.toLowerCase() === 'content-type')?.value || ''
-  const low = ct.toLowerCase()
-  const isKnownCdn = /(?:^|\.)(douyinvod\.com|bilivideo\.com|bilivideo\.cn|zjcdn\.com|bytecdn\.cn|douyincdn\.com)$/.test(host)
-  const isMedia = d.type === 'media' || low.startsWith('video/') || low.startsWith('audio/') ||
-    low.includes('mpegurl') || low.includes('m4s') || /\.(mp4|webm|m4s|m3u8)(\?|$)/i.test(d.url) ||
-    (isKnownCdn && (low.includes('octet-stream') || low === ''))
-  if (isMedia) active.observed.set(d.url, {url:d.url, type:ct, status:d.statusCode, reqType:d.type})
-}, {urls:['https://*/*']}, ['responseHeaders'])
+chrome.webRequest.onResponseStarted.addListener(d => observe(active, d),
+  {urls:["https://*/*"]}, ["responseHeaders"])

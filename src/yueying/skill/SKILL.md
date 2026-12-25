@@ -42,6 +42,8 @@ description: 用阅影分析本地视频、音频和授权视频页面，回答�
 
 ### 浏览器模式
 
+Edge 只需阅影扩展。更新时执行 Bridge.ps1 Prepare 并刷新原扩展，保留已有配置与缓存。
+
 识别 `watch_video(url)` 和 `get_job_status`。仅接收白名单 HTTPS 视频页面，不传本地文件、直链、凭证、请求头。使用同一服务器的工具。
 
 1. `watch_video(url, refresh_media=false)` 返回 JSON `{job_id,state}`。按 ID 调 `get_job_status(job_id)`，不重复提交轮询。典型状态 QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING → READY。失败 FAILED 或取消 CANCELED 时停止并说明 error。请求取消用 `cancel_job(job_id)` 后轮询至终态。

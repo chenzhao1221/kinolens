@@ -36,7 +36,7 @@ src/yueying/bridge 之外的原有模块保持上游结构。
 
 extension/                 MV3 胶水扩展「阅影 · 视频研究助手（实验）」
   manifest.json          权限与 host_permissions
-  config.mjs             CAT_ID 占位；Prepare 只改写副本中的这个文件
+  sniffer.mjs            任务内响应识别、大小提示与去重
   worker.mjs             service worker：Native 连接、开页、DNR、嗅探、下载、清理、webRequest 观测
   offscreen.html/.mjs    离屏文档：以 redirect=error 读取完整媒体并生成扩展自身的 Blob
   hls.mjs                HLS 清单解析白名单、清单选择、分块发送
@@ -48,6 +48,7 @@ scripts/
   edge_smoke.py/.cjs     通过真实 MCP stdio 的冒烟脚本
 
 tests/
+  sniffer.test.mjs       Node 响应识别单测
   extension.test.mjs     Node 扩展单测（select.mjs、hls.mjs）
   test_browser_bridge.py Python 桥接测试（离线 + 本地媒体）
 
@@ -69,7 +70,6 @@ flowchart LR
   D -- 命名管道 当前用户 DACL --> E[yueying-host native_host]
   E -- Native Messaging stdio --> F[extension/worker.mjs]
   F -- 后台静音标签页 --> G[目标视频页面]
-  F -- getData --> H[猫抓外部接口]
   G -. 只读 webRequest 观测 .-> F
   F -- MAIN world 注入 --> I[select.inspectPlayer / choose]
   F -- 会话级 DNR 7101/7102/7103 --> G
@@ -90,7 +90,7 @@ flowchart LR
 2. **下发**：工作线程 `Manager._worker()` 把状态置为 `OPENING_TAB`，`acquire()` 通过 `Link.send()` 发送 `START`（含 `url`、`limit`、`chunk`）。
 3. **转发**：`yueying-host` 在管道与 Edge Native Messaging 之间转发长度前缀 JSON，只放行 `PROGRESS`、`DIAG`、`FILE_READY`、`CHUNK`、`END`、`CANCELED`、`ERROR`、`PONG`、`PING`。
 4. **开页**：`worker.mjs` 的 `open()` 创建 `active:false` 的 `about:blank` 标签页并静音，安装会话级 DNR 规则 7101（阻止该标签页主框架导航）和 7102（只允许目标站点的页面地址），再导航到目标地址，上报 `SNIFFING`。
-5. **嗅探**：`sniff()` 合并猫抓 `getData` 结果与本扩展 `webRequest` 观测，在页面 MAIN world 执行 `inspectPlayer()`，交给 `choose()` 生成下载计划：`direct`（抖音单文件）、`separate`（B 站音视频双轨）、`segmented`（HLS）。
+5. **嗅探**：`sniff()` 读取本任务的 `webRequest` 观测，在页面 MAIN world 执行 `inspectPlayer()`，交给 `choose()` 生成下载计划：`direct`（抖音单文件）、`separate`（B 站音视频双轨）、`segmented`（HLS）。
 6. **取回**：
    - `direct` / `separate`：`download()` 安装临时 Referer 规则 7103，离屏文档 `offscreen.mjs` 读取完整资源生成 Blob，再用 `downloads.download` 静默保存到 `<下载目录>\agent-video-bridge\<job_id>\`，最后发送 `FILE_READY`。
    - `segmented`：`hls.mjs` 的 `stream()` 逐片读取，按 `chunk` 大小发送 base64 `CHUNK`，每块等待 `ACK`，结束后发送 `END`。
@@ -153,10 +153,9 @@ flowchart LR
 - DNR 规则 7102 的抖音正则是 `^https://(v\.douyin\.com/[a-zA-Z0-9_-]+|www\.iesdouyin\.com/share/video/[0-9]+|www\.douyin\.com/video/[0-9]+)/?([?#].*)?$`。曾使用 `[0-9]{1,24}`，展开后超过 Chromium RE2 的 2 KB 编译内存上限，规则被静默跳过，表现为 `DOWNLOAD_FAILED`。现在改为 `[0-9]+`，位数仍由 `keyOf()` 和 `page()` 校验。**修改任何 DNR `regexFilter` 时都要避免大范围重复展开。**
 - 后台抖音详情页会预加载其他作品的视频。`deferred` 时以唯一可见的 `https` `currentSrc` 为目标，不再要求它命中捕获集合；仍要求 `https:`、站点白名单域名，并在有 `data-aweme-id` 时核对作品 ID。非 `deferred` 时仍要求 `currentSrc` 精确命中捕获集合，并拒绝 `blob:`。
 
-### 4.3 猫抓屏蔽抖音与独立观测路径
+### 4.3 内置媒体观测
 
-- Edge 商店版猫抓 2.7.4 硬编码屏蔽 `*.douyin.com`（`G.damnUrl`，`damn: true`，设置页没有开关），这些标签页的媒体不会进入猫抓缓存，`getData` 返回为空。证据行号记录在 `03-handoff.md` 第 1 节。
-- 因此 `worker.mjs` 注册了只读的 `chrome.webRequest.onResponseStarted` 监听（文件末尾）：只处理当前任务标签页、`https:` 且状态码 2xx 的响应；按 `type === "media"`、`Content-Type`、扩展名或已知 CDN 域名判断是否为媒体；最多记录 200 条，内存中只保存 `{url, type, status, reqType}`，不读取请求头里的 Cookie 或 Authorization，也不持久化。`sniff()` 把猫抓结果与 `observed` 合并后交给 `choose()`。
+- worker 注册只读 webRequest.onResponseStarted。sniffer.mjs 仅接收任务标签页的 HTTPS 2xx 候选，按 URL 去重，上限 200 条。响应头、文件名、请求类型和 CDN 判断详见 [内置嗅探说明](06-embedded-sniffer.md)。候选只留在任务内存，归属仍由 choose() 校验。
 - `manifest.json` 为此声明了 `webRequest` 权限，并把 `https://*.zjcdn.com/*`、`https://*.douyincdn.com/*` 加入 `host_permissions` 以便观测。注意 `select.mjs` 的 `mediaURL()` 下载白名单中，抖音只允许 `douyinvod.com`、`douyin.com`、`bytecdn.cn`；观测到的其他域名不会被选为下载地址。
 
 ### 4.4 B 站同 BV 多 P、备用镜与单轨配对
@@ -228,9 +227,9 @@ flowchart LR
 ### 5.2 改扩展代码
 
 1. 修改仓库 `extension/` 下的文件。
-2. 执行 `.\scripts\Bridge.ps1 Prepare -CatId '<猫抓 ID>' -Profile Default`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。Edge 加载的是这个副本，不是仓库目录。
+2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。Edge 加载的是这个副本，不是仓库目录。
 3. 在 `edge://extensions` 点击「阅影 · 视频研究助手（实验）」的**刷新**。
-4. 运行 `node --test tests/extension.test.mjs`，再做真机验证。
+4. 运行 `node --test tests/sniffer.test.mjs tests/extension.test.mjs`，再做真机验证。
 
 如果直接编辑副本目录，记得把改动同步回仓库，否则下次 `Prepare` 会覆盖副本。
 
@@ -238,8 +237,8 @@ flowchart LR
 
 | 文件 | 来源 | 用途 |
 |---|---|---|
-| `%USERPROFILE%\.yueying-bridge\logs\bridge-diag.jsonl` | `jobs._write_diag()` 在收到扩展 `DIAG` 时自动追加 | 每行一条 `{ts, job_id, key, diag}`。嗅探超时时 `diag` 含 `tabStatus`、`catCount`、`obsCount`、`obsSummary`、`allHosts`、`lastErr`、`dom`；其他失败阶段含 `stage`、`errCode`、`rawErr` |
-| `%USERPROFILE%\.yueying-bridge\logs\real-site-diag.log` | 真机适配期间人工整理的记录 | 保存猫抓屏蔽抖音的源码位置等排查笔记，代码不会写入它 |
+| `%USERPROFILE%\.yueying-bridge\logs\bridge-diag.jsonl` | `jobs._write_diag()` 在收到扩展 `DIAG` 时自动追加 | 每行一条 `{ts, job_id, key, diag}`。嗅探超时时 `diag` 含 `tabStatus`、`obsCount`、`obsSummary`、`allHosts`、`lastErr`、`dom`；其他失败阶段含 `stage`、`errCode`、`rawErr` |
+| `%USERPROFILE%\.yueying-bridge\logs\real-site-diag.log` | 真机适配期间人工整理的记录 | 保存历史站点排查笔记，代码不会写入它 |
 
 没有开关控制 `bridge-diag.jsonl`，只要扩展发送 `DIAG` 就会写入。排查顺序建议：先看 MCP 返回的错误码，再按 `job_id` 在 `bridge-diag.jsonl` 中找对应记录，结合 `dom.videos` 的 `rs`（readyState）、`srcKind`、`vis`、`visState` 判断是播放器未就绪、选错候选还是下载失败。日志位于仓库外，不要提交到 git；分享前仍应确认其中没有敏感内容。
 
@@ -264,7 +263,7 @@ flowchart LR
 ### 6.1 自动化回归
 
 ~~~powershell
-node --test tests/extension.test.mjs
+node --test tests/sniffer.test.mjs tests/extension.test.mjs
 $env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 & .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short
 .\scripts\Bridge.ps1 Check
@@ -277,7 +276,7 @@ $env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 - Node：22 passed / 0 failed。
 - Python：ffprobe 在 PATH 中时为 227 passed, 7 skipped, 3 deselected。其中 4 个跳过是 `test_pipeline` 中需要 `YUEYING_BRIDGE_TEST_ASR` 才运行的本地 Vulkan 集成用例，3 个是缺少 `test-media/test_zh.mp4` 的 CLI 兼容用例。
 - 如果 PATH 中没有 ffprobe，`test_browser_bridge.py` 中带 `requires ffprobe` 标记的 11 个用例会跳过，结果变为 220 passed, 14 skipped, 3 deselected。
-- `Bridge.ps1 Check`：`Cat Catch compatible API 2.7.4`、`Edge PING/PONG OK`、`All checks passed.`（见 `03-handoff.md`）。
+- `Bridge.ps1 Check`：`Edge PING/PONG OK`、`All checks passed.`（见 `03-handoff.md`）。
 
 覆盖要点：
 
