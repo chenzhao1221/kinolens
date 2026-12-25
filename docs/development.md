@@ -22,12 +22,12 @@ src/kinolens/
   managed.py             受管本地文件入口（kinolens-local），浏览器模式索引子进程使用
   ffm.py                 FFmpeg 查找；KINOLENS_BRIDGE_INPUT=1 时给 -i 加 -protocol_whitelist file
   frames.py / report.py  抽帧与 manifest 读取（桥接复用）
-  vulkan/                Vulkan whisper.cpp 后端、路径与模型
+  vulkan/                Vulkan whisper.cpp 后端、路径与模型（量化 turbo、精确模型名、官方 SHA-256 校验、可配置资源目录）
   bridge/
     __init__.py          标记可选的 Windows 浏览器 桥接包，独立模式不导入浏览器相关模块
-    policy.py            Config 读取与校验、错误码表 MESSAGES、page() 地址规范化
-    preferences.py       kinolens config，本地设置、首次提示和重装合并
-    ipc.py               Windows 命名管道：当前用户 DACL、长度前缀 JSON、Link 收发与按任务分发
+    policy.py            Config 读取与校验（含 vulkan_models_dir / vulkan_bin_dir）、错误码表 MESSAGES、page() 地址规范化
+    preferences.py       kinolens config，结构化 offer 问题与展示、本地设置、首次提示和重装合并
+    ipc.py               Windows 命名管道：当前用户 DACL、长度前缀 JSON、Link 收发、只读状态通道与错误分类
     native_host.py       kinolens-host：浏览器 stdio 与命名管道之间的转发，只放行固定消息类型
     jobs.py              Manager：队列、状态机、去重与缓存、接管、索引、取消、清理、DIAG 落盘
     media.py             文件安全检查、take() 接管、Chunks 分块接收、PyAV / FFmpeg 校验与无损封装
@@ -56,6 +56,7 @@ docs/
   browser-bridge.md      使用与部署手册
   development.md         本文
   privacy.md             隐私与数据去向说明
+  07-onboarding.md       第 07 阶段实现、实测数据、兼容性与遗留事项
 ```
 
 ## 2. 端到端架构与数据流
@@ -100,10 +101,11 @@ flowchart LR
 
 ### 3.1 管道与消息格式
 
-- 管道名：`\\.\pipe\com.kinolens.bridge.<当前用户 SID>`（Chrome 在 SID 后追加 `.chrome`，见 `ipc.address()`）。DACL 只允许当前用户，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 与 `FILE_FLAG_FIRST_PIPE_INSTANCE`；已被占用时抛出 `BRIDGE_BUSY`。
+- 管道名：`\\.\pipe\com.kinolens.bridge.<当前用户 SID>`（Chrome 在 SID 后追加 `.chrome`，见 `ipc.address()`）。DACL 只允许当前用户，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 与 `FILE_FLAG_FIRST_PIPE_INSTANCE`。只读状态通道使用同 DACL 的 `\\.\pipe\com.kinolens.bridge.<SID>[.chrome].status`，只回答 `STATUS` 查询（pid、online、extension、browser、started）。
 - 帧格式：4 字节小端长度 + UTF-8 JSON，单条上限 `MAX_MESSAGE = 900_000` 字节，且必须 `v == 1`。
-- 握手：宿主连上后发送 `HELLO`（带扩展 ID），MCP 侧回 `PING`，宿主回 `PONG`，之后 `Link.online` 置位。`--browser --check` 最多等待 12 秒。
+- 握手：宿主连上后发送 `HELLO`（带扩展 ID），MCP 侧回 `PING`，宿主回 `PONG`，之后 `Link.online` 置位。`--browser --check` 最多等待 12 秒。`Link.online` 只有在完整握手后才为真，状态通道的 `online` 直接读取该事件，不会把管道占用等同于握手成功。
 - 消息按 `(job_id, attempt)` 分发到当前任务的队列（容量 8）；旧 attempt 的迟到消息不会进入当前任务。对重复送达的 `FILE_READY` / `END`，`Link` 会重发 `ACCEPTED`。
+- 管道创建失败按错误分类：已有繁忙实例 → `BRIDGE_BUSY`；权限拒绝且无现有管道 → `BRIDGE_PERMISSION`；其他系统异常 → `BRIDGE_PIPE_ERROR`。`Check` 遇到忙碌主通道时通过状态通道确认：`online` 则直接通过并说明已有在线实例；无状态通道/超时/扩展不匹配或 `offline` 报 `BRIDGE_BUSY`；状态通道权限问题报 `BRIDGE_PERMISSION`。不连接或干扰主通道，不结束已有 MCP 进程。
 
 ### 3.2 方向与类型
 
@@ -214,13 +216,22 @@ flowchart LR
 - 标题若疑似包含链接、路径、`authorization`、`cookie` 或控制字符，会被替换为 key。
 - 工具错误只返回公开错误码与提示，不回显传入的非法参数。
 
+### 4.9 第 07 阶段：Vulkan 模型、资源目录、结构化首次设置与桥接自检
+
+- **Vulkan 模型与默认选择**：`vulkan/download.py` 的 `MODEL_FILES` 增加 `large-v3-turbo-q5_0`（`ggml-large-v3-turbo-q5_0.bin`）。`canonical_name` 改为精确表匹配 + 显式别名（包括 `large-v3-turbo-q5-0`），不再做下划线替换和子串匹配，避免量化版被误判为完整版 `large-v3-turbo`。`AUTO_PREFERENCE = (large-v3-turbo, large-v3-turbo-q5_0, medium, small, base, tiny)`：`auto` 先复用已有完整版，其次量化版，再按原兼容顺序复用其他已有模型；都没有时 `DEFAULT_AUTO_MODEL = large-v3-turbo-q5_0`。显式模型名始终服从用户。CPU/CUDA 的 faster-whisper `resolve_model("auto")` 不变；量化 GGML 模型在 CPU/CUDA 路径给出明确错误。
+- **下载完整性**：`MODEL_SHA256` 与 `MODEL_SIZE_BYTES` 来自 HuggingFace `ggerganov/whisper.cpp` 官方 API 的 LFS 元数据；`fetch()` 保留 `.part` 与 Range 断点续传，完成前校验精确大小与 SHA-256，不符则删除损坏分片并失败；`ensure_model` 对下载后的模型完成校验。`auto_model_preview()` / `describe_auto_model()` 供 MCP 提示、自检与 `config offer` 共用一个来源，避免各处默认值不一致。
+- **自定义 Vulkan 资源目录**：`policy.Config` 增加 `vulkan_models_dir` / `vulkan_bin_dir`（空字符串表示未配置，旧配置兼容）；`preferences.PREFERENCES` 与 `setup`/`set` 增加 `--vulkan-models-dir` / `--vulkan-bin-dir`。`vulkan/paths.py` 解析优先级为显式环境变量（含 `YUYING_VK_*`、`WHISPER_VK_MODELS` 等旧别名）> 用户配置（当前浏览器的 `config.json`，只读解析）> 默认 `~/.kinolens-vulkan`。`KINOLENS_VULKAN_HOME` 等旧环境变量仍保持隔离语义。已有 `whisper-cli.exe`、GGML 文件按原路径直接引用；CLI、MCP、浏览器桥接索引子进程、自检与模型下载/解压都走同一组路径函数。
+- **结构化首次配置**：`kinolens config offer` 保持原有平铺字段，并增加 `offer_schema=1`、`questions`、`defaults`、`resource_detection`、`display`。每个问题含 `id/type/prompt/description/default/current/options/allow_custom/custom_input/cli_flag/sensitive/unit`；选项含 `value/label/description/default/selected`。核心七项保持原顺序与默认值；两个 Vulkan 目录问题仅在 `resource_detection.needs_*` 为真时加入，自动检测成功时只在 `display` 与 `resource_detection` 展示已发现路径。`offer` 写入 `setup_prompted`，`setup` 才写 `setup_complete`；`offer --reopen` 允许取消/中断后主动重新进入（不标记完成）。展示/问题构造与写入分离，未引入 GUI 或新依赖。
+- **桥接自检**：`ipc.listen()` 不再把所有异常吞成 `BRIDGE_BUSY`：按 WinError 与管道存在性区分 `BRIDGE_BUSY` / `BRIDGE_PERMISSION` / `BRIDGE_PIPE_ERROR`。每个 `Link` 在相同用户 DACL 下创建只读状态管道；`ipc.probe_status()` 在当前用户所有权校验后查询，只有 `Link.online` 已由完整 HELLO/PING/PONG 验证时才返回 `online`。`tools._check_bridge()` 遇到主通道被占用时只读探测已有实例；在线则 `PING/PONG OK (existing MCP instance ... already verified online)` 并以 0 退出，未确认/离线返回 `BRIDGE_BUSY`，权限或系统异常分别返回对应错误码。不终止任何已有进程，也不把管道占用当作握手成功。
+- **测试**：新增/扩展 `tests/test_vulkan_asr.py`（精确模型名、auto 优先级、量化默认下载、校验、路径优先级与中文空格路径、faster-whisper 隔离）、`tests/test_preferences.py`（结构化 offer、自动发现跳过资源问题、中文空格目录配置、原子校验、`--reopen`）、`tests/test_bridge_ipc.py`（错误分类、状态通道在线确认、`Check` 各状态）。实测与遗留事项记录于 [07-onboarding.md](07-onboarding.md)。
+
 ## 5. 本地开发、扩展同步与调试
 
 ### 5.1 改 Python 代码
 
 1. 修改 `src/kinolens/bridge/` 或 `mcp_server.py`。因为是 `pip install -e` 安装，重启浏览器模式 MCP 即生效。
 2. 运行 Python 回归（见第 6 节）。
-3. 如需真机验证，先确认同一浏览器没有其他实例占用管道，再运行 `Bridge.ps1 Check`（Chrome 加 `-Browser Chrome`，检查 Chrome 注册项并输出 `Chrome handshake` / `Chrome PING/PONG OK`）。
+3. 如需真机验证，运行 `Bridge.ps1 Check`（Chrome 加 `-Browser Chrome`，检查 Chrome 注册项并输出 `Chrome handshake` / `Chrome PING/PONG OK`）。若同一浏览器已有 MCP 实例，`Check` 会只读探测其状态通道：确认在线则直接通过，否则报 `BRIDGE_BUSY`；不要强杀已有实例。
 
 ### 5.2 改扩展代码
 

@@ -252,3 +252,187 @@ def test_real_vulkan_transcribe(TEST_MP4, tmp_path):
     assert any(ln.startswith("  模型 ") for ln in logs)
     assert any("检测语言" in ln for ln in logs)
     assert segs and all(0.0 <= s["start"] <= s["end"] <= 25.0 for s in segs)
+
+
+# --------------------------------------------------------------------------- phase 07
+def _isolated_vulkan_home(tmp_path, monkeypatch, name="vk-home"):
+    for key in ("KINOLENS_VULKAN_HOME", "YUYING_VK_HOME", "WHISPER_VK_HOME",
+                "KINOLENS_VULKAN_BIN", "YUYING_VK_BIN",
+                "KINOLENS_VULKAN_MODELS", "YUYING_VK_MODELS", "WHISPER_VK_MODELS",
+                "KINOLENS_VULKAN_ICD"):
+        monkeypatch.delenv(key, raising=False)
+    home = tmp_path / name
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(home))
+    return home
+
+
+def test_canonical_name_exact_quantized_not_confused_with_full():
+    assert vkdl.canonical_name("large-v3-turbo-q5_0") == "large-v3-turbo-q5_0"
+    assert vkdl.canonical_name("large-v3-turbo-q5-0") == "large-v3-turbo-q5_0"
+    assert vkdl.canonical_name("ggml-large-v3-turbo-q5_0.bin") == "large-v3-turbo-q5_0"
+    assert vkdl.canonical_name("GGML-LARGE-V3-TURBO-Q5_0.BIN") == "large-v3-turbo-q5_0"
+    assert vkdl.canonical_name("ggml-large-v3-turbo.bin") == "large-v3-turbo"
+    assert vkdl.canonical_name("large-v3-turbo") == "large-v3-turbo"
+    assert vkdl.canonical_name("turbo") == "large-v3-turbo"
+    assert vkdl.canonical_name("large") == "large-v3"
+    assert vkdl.model_filename("large-v3-turbo-q5_0") == "ggml-large-v3-turbo-q5_0.bin"
+    assert vkdl.model_filename("ggml-large-v3-turbo-q5-0.bin") == "ggml-large-v3-turbo-q5_0.bin"
+    # No substring fallback: an unknown quantized suffix must not resolve to full turbo.
+    with pytest.raises(ValueError):
+        vkdl.canonical_name("large-v3-turbo-q5")
+    with pytest.raises(ValueError):
+        vkdl.canonical_name("large-v3-turbo-extra")
+    assert vkdl.MODEL_SIZE_BYTES["ggml-large-v3-turbo-q5_0.bin"] == 574041195
+    assert len(vkdl.MODEL_SHA256["ggml-large-v3-turbo-q5_0.bin"]) == 64
+
+
+def test_vulkan_auto_preference_prefers_full_then_quantized_then_legacy(tmp_path, monkeypatch):
+    home = _isolated_vulkan_home(tmp_path, monkeypatch)
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / vkpaths.EXE_NAME).write_bytes(b"cli")
+    md = home / "models"
+    md.mkdir(parents=True)
+    assert vkdl.auto_model_preview() == (vkdl.DEFAULT_AUTO_MODEL, None)
+    (md / "ggml-small.bin").write_bytes(b"x" * 2048)
+    assert vkdl.auto_model_preview()[0] == "small"
+    q5 = md / "ggml-large-v3-turbo-q5_0.bin"
+    q5.write_bytes(b"x" * 2048)
+    assert vkdl.auto_model_preview() == ("large-v3-turbo-q5_0", q5)
+    full = md / "ggml-large-v3-turbo.bin"
+    full.write_bytes(b"x" * 2048)
+    assert vkdl.auto_model_preview() == ("large-v3-turbo", full)
+    assert vk.is_ready("auto") is True
+    assert vk.is_ready("large-v3-turbo-q5_0") is True
+    logs = []
+    name, path = vk._resolve_model("auto", logs.append)
+    assert name == "large-v3-turbo" and path == full
+    name, path = vk._resolve_model("large-v3-turbo-q5_0", logs.append)
+    assert name == "large-v3-turbo-q5_0" and path == q5
+
+
+def test_vulkan_auto_downloads_quantized_when_no_model_and_explicit_is_respected(tmp_path, monkeypatch):
+    home = _isolated_vulkan_home(tmp_path, monkeypatch)
+    models = home / "models"
+    models.mkdir(parents=True)
+    calls = []
+
+    def fake_ensure(name, log=print):
+        calls.append(name)
+        target = models / vkdl.model_filename(name)
+        target.write_bytes(b"x" * 2048)
+        return target
+
+    monkeypatch.setattr(vkdl, "ensure_model", fake_ensure)
+    logs = []
+    name, path = vk._resolve_model("auto", logs.append)
+    assert name == "large-v3-turbo-q5_0" and calls == ["large-v3-turbo-q5_0"]
+    assert any("large-v3-turbo-q5_0" in line for line in logs)
+    # Explicit non-auto model is respected even if other models exist.
+    name, path = vk._resolve_model("small", logs.append)
+    assert name == "small" and calls[-1] == "small"
+    name, path = vk._resolve_model("large-v3-turbo", logs.append)
+    assert name == "large-v3-turbo" and calls[-1] == "large-v3-turbo"
+
+
+def test_download_fetch_verifies_official_size_and_sha(tmp_path):
+    import hashlib
+    src = tmp_path / "source-model.bin"
+    src.write_bytes(b"hello official model")
+    data = src.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    dest = tmp_path / "out" / "model.bin"
+    vkdl.fetch(src.as_uri(), dest, retries=0, expected_size=len(data), expected_sha256=sha)
+    assert dest.read_bytes() == data
+    bad_sha = tmp_path / "out" / "bad-sha.bin"
+    with pytest.raises(RuntimeError, match="SHA-256"):
+        vkdl.fetch(src.as_uri(), bad_sha, retries=0, expected_size=len(data), expected_sha256="0" * 64)
+    assert not bad_sha.exists() and not Path(str(bad_sha) + ".part").exists()
+    bad_size = tmp_path / "out" / "bad-size.bin"
+    with pytest.raises(RuntimeError, match="大小不符"):
+        vkdl.fetch(src.as_uri(), bad_size, retries=0, expected_size=len(data) + 1, expected_sha256=sha)
+    assert not bad_size.exists() and not Path(str(bad_size) + ".part").exists()
+    # Local files in catalog can be verified explicitly too.
+    with pytest.raises(RuntimeError, match="大小不符"):
+        verify_path = tmp_path / "ggml-tiny.bin"
+        verify_path.write_bytes(b"x")
+        vkdl.verify_model_file(verify_path)
+
+
+def test_paths_config_priority_chinese_and_spaces(tmp_path, monkeypatch):
+    from kinolens.bridge import policy
+    home_default = tmp_path / "默认 用户"
+    monkeypatch.setenv("USERPROFILE", str(home_default))
+    monkeypatch.setenv("HOME", str(home_default))
+    for key in ("KINOLENS_VULKAN_HOME", "YUYING_VK_HOME", "WHISPER_VK_HOME",
+                "KINOLENS_VULKAN_BIN", "YUYING_VK_BIN",
+                "KINOLENS_VULKAN_MODELS", "YUYING_VK_MODELS", "WHISPER_VK_MODELS",
+                "KINOLENS_VULKAN_ICD"):
+        monkeypatch.delenv(key, raising=False)
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(policy, "CONFIG", cfg)
+    # 1) Unconfigured: legacy default layout.
+    assert vkpaths.bin_dirs() == [home_default / vkpaths.APP_DIR_NAME / "bin"]
+    assert vkpaths.models_dirs() == [home_default / vkpaths.APP_DIR_NAME / "models"]
+    # 2) User config with Chinese + spaces paths.
+    custom_bin = tmp_path / "工具 目录" / "whisper cli"
+    custom_models = tmp_path / "模型 目录 中文"
+    custom_bin.mkdir(parents=True)
+    custom_models.mkdir(parents=True)
+    cli = custom_bin / vkpaths.EXE_NAME
+    cli.write_bytes(b"fake-cli")
+    model = custom_models / "ggml-large-v3-turbo-q5_0.bin"
+    model.write_bytes(b"x" * 2048)
+    cfg.write_text(json.dumps({
+        "vulkan_bin_dir": str(custom_bin),
+        "vulkan_models_dir": str(custom_models),
+    }, ensure_ascii=False), encoding="utf-8")
+    assert vkpaths.configured_bin_dir() == custom_bin
+    assert vkpaths.configured_models_dir() == custom_models
+    assert vkpaths.cli_ready() is True and vkpaths.cli_path() == cli
+    assert vkpaths.bin_dirs()[0] == custom_bin
+    assert vkpaths.primary_models_dir() == custom_models
+    assert vkpaths.models_dirs()[0] == custom_models
+    assert vkdl.find_model("large-v3-turbo-q5_0") == model
+    assert vkdl.auto_model_preview() == ("large-v3-turbo-q5_0", model)
+    # 3) Explicit env vars (including legacy aliases) win over user config.
+    env_bin = tmp_path / "env bin 中文"
+    env_models = tmp_path / "env models 中文"
+    env_bin.mkdir()
+    env_models.mkdir()
+    env_cli = env_bin / vkpaths.EXE_NAME
+    env_cli.write_bytes(b"env-cli")
+    env_model = env_models / "ggml-small.bin"
+    env_model.write_bytes(b"x" * 2048)
+    monkeypatch.setenv("YUYING_VK_BIN", str(env_bin))
+    monkeypatch.setenv("WHISPER_VK_MODELS", str(env_models))
+    assert vkpaths.cli_path() == env_cli
+    assert vkpaths.primary_models_dir() == env_models
+    assert vkpaths.models_dirs()[0] == env_models
+    assert vkdl.find_model("small") == env_model
+    assert vkdl.model_path("small").parent == env_models
+    # 4) Existing legacy HOME env remains isolated from the default layout.
+    monkeypatch.delenv("YUYING_VK_BIN", raising=False)
+    monkeypatch.delenv("WHISPER_VK_MODELS", raising=False)
+    isolated = tmp_path / "isolated legacy home"
+    monkeypatch.setenv("YUYING_VK_HOME", str(isolated))
+    assert vkpaths.bin_dirs() == [isolated / "bin"]
+    assert vkpaths.models_dirs() == [isolated / "models"]
+    assert vkpaths.cli_ready() is False
+    # 5) Existing files are referenced in place and never copied/moved/overwritten.
+    assert str(model).startswith(str(custom_models)) and model.read_bytes() == b"x" * 2048
+
+
+def test_vulkan_quantized_model_is_vulkan_only_for_faster_whisper(tmp_path, monkeypatch):
+    from kinolens import models
+    assert asr.resolve_model("auto", "cuda") == "large-v3-turbo"
+    assert asr.resolve_model("auto", "cpu") == "small"
+    with pytest.raises(ValueError, match="Vulkan"):
+        models.model_repo("large-v3-turbo-q5_0")
+    with pytest.raises(RuntimeError, match="仅用于 Vulkan"):
+        asr._require_faster_whisper_model("large-v3-turbo-q5_0")
+    assert "large-v3-turbo-q5_0" in models.VULKAN_MODEL_SIZES
+    assert models.VULKAN_MODEL_SIZES["large-v3-turbo-q5_0"] == "574 MB"
+    monkeypatch.setattr(vk, "_resolve_model", lambda model_name, log=print: ("large-v3-turbo-q5_0", tmp_path / "m.bin"))
+    monkeypatch.setattr(vk, "_run_cli", lambda *a, **k: {"transcription": [], "result": {"language": "zh"}})
+    segs, info = vk.transcribe("silent.wav", "auto", "vulkan", "zh", 1.0, log=lambda *_: None)
+    assert info["model"] == "large-v3-turbo-q5_0" and info["requested_model"] == "auto"

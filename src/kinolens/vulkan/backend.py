@@ -109,12 +109,15 @@ def _resolve_model(model_name: str, log=print) -> tuple[str, Path]:
     """Resolve a kinolens model name to a local ggml file (downloads if needed)."""
     key = download.canonical_name(model_name)
     if key == "auto":
-        for cand in download.AUTO_PREFERENCE:
-            p = download.find_model(cand)
-            if p is not None:
-                return cand, p
-        log("  还没有任何 ggml 模型，先下载 small（想更好可再下 large-v3-turbo）")
-        return "small", download.ensure_model("small", log)
+        name, path = download.auto_model_preview()
+        if path is not None:
+            return name, path
+        default = download.DEFAULT_AUTO_MODEL
+        mb = download.MODEL_SIZES_MB.get(download.model_filename(default))
+        log(f"  还没有任何 ggml 模型，先下载 {default}"
+            + (f"（约 {mb} MB）" if mb else "")
+            + "；想用完整版可再下 large-v3-turbo，也可用 --model 指定已有模型")
+        return default, download.ensure_model(default, log)
     p = download.find_model(key)
     if p is None:
         p = download.ensure_model(key, log)
@@ -143,7 +146,8 @@ def _run_cli(wav: str, model: Path, language: str, threads: int, log) -> dict:
         raise VulkanNotReady(
             f"找不到 whisper-cli：{paths.cli_path()}。\n"
             "  请把 whisper-cli.exe 及配套 DLL 放进该目录，或设置 KINOLENS_VULKAN_BIN / "
-            "KINOLENS_VULKAN_HOME 指向已有安装；也可运行 python -m kinolens.vulkan.backend --install-bin"
+            "KINOLENS_VULKAN_HOME，或用 kinolens config set --vulkan-bin-dir 指向已有安装；"
+            "也可运行 python -m kinolens.vulkan.backend --install-bin"
         )
     with tempfile.TemporaryDirectory(prefix="kinolens-vk-") as td:
         prefix = Path(td) / "out"
@@ -235,5 +239,6 @@ if __name__ == "__main__":  # pragma: no cover - tiny CLI for manual runtime set
             raise SystemExit(str(exc)) from None
     if "--install-model" in sys.argv:
         i = sys.argv.index("--install-model")
-        download.ensure_model(sys.argv[i + 1] if len(sys.argv) > i + 1 else "small")
+        download.ensure_model(sys.argv[i + 1] if len(sys.argv) > i + 1 else download.DEFAULT_AUTO_MODEL)
     print(paths.describe_layout())
+    print(download.describe_auto_model())

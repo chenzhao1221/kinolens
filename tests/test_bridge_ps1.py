@@ -73,12 +73,15 @@ Write-Output ("DEFAULT=" + $param.DefaultValue.Value)
 
 @pytest.mark.skipif(not _powershell(), reason="requires Windows PowerShell or pwsh")
 def test_powershell_rejects_unknown_browser_before_doing_anything():
+    # PowerShell 5.1 writes localized errors in the OS code page (e.g. cp936 on Chinese Windows),
+    # so decode with the platform default instead of forcing UTF-8.
     p = subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", str(SCRIPT), "Check", "-Browser", "Firefox"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                       capture_output=True, text=True, errors="replace", timeout=30)
     assert p.returncode != 0
     out = p.stdout + p.stderr
-    assert "Edge" in out and "Chrome" in out
+    allowed = re.sub(r"\s+", "", out)
+    assert "Edge" in allowed and "Chrome" in allowed
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows installer")

@@ -1,6 +1,6 @@
 """Runtime and model path resolution for the Vulkan (whisper.cpp) backend.
 
-Default layout (can be moved with env vars)::
+Default layout (can be moved with env vars or ``kinolens config``)::
 
     ~/.kinolens-vulkan/
     ├── bin/
@@ -10,15 +10,24 @@ Default layout (can be moved with env vars)::
     └── models/
         └── ggml-*.bin
 
-Overrides (highest priority first):
+Priority (highest first) for the bin and models directories:
+    1. explicit environment variables (existing variables and legacy aliases)
+    2. user configuration written by ``kinolens config set``
+       (``vulkan_bin_dir`` / ``vulkan_models_dir`` in the bridge config.json)
+    3. default directory ``~/.kinolens-vulkan/{bin,models}``
+
+Environment variables kept for compatibility:
     KINOLENS_VULKAN_HOME / YUYING_VK_HOME / WHISPER_VK_HOME   whole app directory
     KINOLENS_VULKAN_BIN  / YUYING_VK_BIN                      bin directory only
     KINOLENS_VULKAN_MODELS / YUYING_VK_MODELS / WHISPER_VK_MODELS   models directory only
     KINOLENS_VULKAN_ICD                                       explicit ICD json
 
+Existing whisper-cli / GGML model files are referenced in place. Nothing here
+copies, moves, deletes or overwrites user-supplied resources.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -46,34 +55,95 @@ def _models_env() -> Path | None:
     return _env("KINOLENS_VULKAN_MODELS", "YUYING_VK_MODELS", "WHISPER_VK_MODELS")
 
 
+def _user_config() -> dict:
+    """Read the active bridge config.json without failing on legacy/partial files."""
+    try:
+        from ..bridge import policy
+
+        path = policy.config_path()
+        if not path.is_file():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _config_dir(key: str) -> Path | None:
+    raw = _user_config().get(key)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    p = Path(os.path.expanduser(raw.strip()))
+    # Config values written by `kinolens config` are absolute local directories.
+    # Ignore malformed hand-edited values and fall back to the default.
+    return p if p.is_absolute() else None
+
+
+def configured_bin_dir() -> Path | None:
+    return _config_dir("vulkan_bin_dir")
+
+
+def configured_models_dir() -> Path | None:
+    return _config_dir("vulkan_models_dir")
+
+
 def app_dir() -> Path:
     return _home_env() or (Path.home() / APP_DIR_NAME)
 
 
 def bin_dirs() -> list[Path]:
     """Candidate bin directories, highest priority first."""
-    explicit = _bin_env() or _home_env()
+    explicit = _bin_env()
+    home = _home_env()
     if explicit is not None:
-        out = [explicit] if _bin_env() is not None else [explicit / "bin"]
-        if _bin_env() is not None and _home_env() is not None:
-            out.append(_home_env() / "bin")
+        out = [explicit]
+        if home is not None:
+            out.append(home / "bin")
         return _dedupe(out)
-    return [app_dir() / "bin"]
+    if home is not None:
+        return [home / "bin"]
+    out: list[Path] = []
+    configured = configured_bin_dir()
+    if configured is not None:
+        out.append(configured)
+    out.append(app_dir() / "bin")
+    return _dedupe(out)
 
 
 def models_dirs() -> list[Path]:
     """Candidate model directories, highest priority first."""
-    if _models_env() is not None or _home_env() is not None:
+    explicit = _models_env()
+    home = _home_env()
+    if explicit is not None or home is not None:
         out: list[Path] = []
-        if _models_env() is not None:
-            out.append(_models_env())
-        out.append((_home_env() or app_dir()) / "models")
+        if explicit is not None:
+            out.append(explicit)
+        out.append((home or app_dir()) / "models")
         return _dedupe(out)
-    return [app_dir() / "models"]
+    out: list[Path] = []
+    configured = configured_models_dir()
+    if configured is not None:
+        out.append(configured)
+    out.append(app_dir() / "models")
+    return _dedupe(out)
 
 
 def primary_models_dir() -> Path:
-    return _models_env() or (app_dir() / "models")
+    explicit = _models_env()
+    if explicit is not None:
+        return explicit
+    home = _home_env()
+    if home is not None:
+        return home / "models"
+    configured = configured_models_dir()
+    if configured is not None:
+        return configured
+    return app_dir() / "models"
+
+
+def bin_install_dir() -> Path:
+    """Directory where a downloaded whisper-cli bundle is unpacked (respects config/env)."""
+    return bin_dirs()[0]
 
 
 def cli_path() -> Path:

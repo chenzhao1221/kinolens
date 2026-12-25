@@ -26,14 +26,14 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 ~~~
 
 1. 打开 `edge://extensions` 或 `chrome://extensions`，启用开发人员模式，点击“加载解压缩的扩展”，选择刚才打印的目录。两个浏览器可加载同一份文件。
-2. 保持浏览器打开，停止该浏览器正在运行的 KinoLens（影镜）MCP。运行下面两条命令。
+2. 保持浏览器打开，运行下面两条命令（若同一浏览器的 KinoLens MCP 已由客户端自动启动，`Check` 会通过只读状态通道确认：已验证在线则直接通过；无法确认时报 `BRIDGE_BUSY`，不会强杀已有进程）。
 
 ~~~powershell
 & $bridge Install -Browser $browser
 & $bridge Check -Browser $browser
 ~~~
 
-看到所选浏览器的 `PING/PONG OK` 和 `All checks passed.` 表示握手和基础依赖检查通过。首次识别可能下载模型。握手不校验视频网站的访问权限，也不代表显卡已实际推理。
+看到所选浏览器的 `PING/PONG OK` 和 `All checks passed.` 表示握手和基础依赖检查通过。若已有 MCP 实例且其状态通道确认在线，`Check` 会打印 `PING/PONG OK (existing MCP instance ... already verified online)` 并通过；仅管道被占用不等于握手成功。首次识别可能下载模型（Vulkan 无已有模型时默认下载量化版 `large-v3-turbo-q5_0`，约 574 MB）。握手不校验视频网站的访问权限，也不代表显卡已实际推理。
 
 安装会根据扩展公钥计算 ID，并读取该浏览器最近使用的配置文件中的下载目录，未设置时使用 Windows 下载目录。请核对输出。多用户配置、公司策略或自定义下载目录可能需要手动指定。下载目录必须已存在，且为本地目录。浏览器询问保存位置时可能影响静默下载。
 
@@ -67,23 +67,26 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 | `understanding` | 策略 | auto | auto 智能选择，local 本地转写与按需抽帧，native 优先宿主原生视频 |
 | `allow_media_export` | 布尔 | false | 仅用户明确开启后注册导出工具 |
 | `cloud_video_policy` | 授权 | ask_first | 首次问，或选 always 始终允许、ask_each 每次问、never 始终禁止 |
+| `vulkan_models_dir` | 路径 | 空 | 自定义 Vulkan GGML 模型目录；空表示沿用环境变量或默认目录 |
+| `vulkan_bin_dir` | 路径 | 空 | 自定义 Vulkan whisper-cli 目录；空表示沿用环境变量或默认目录 |
 | `chunk` | 字节 | 262144 | HLS 分块大小，只允许 `262144` 或 `524288` |
 
 缺失的偏好字段使用默认值。两个 TTL 均为正整数。已记录的原片截止时间保持不变，下次索引完成或从原片取帧时使用新配置。
 
-`downloads` 和 `workspace` 必须是绝对路径，不能是 UNC 路径，也不能包含 `..`。配置不合法时浏览器模式以 `SETUP_REQUIRED` 退出。理解和云端偏好由 Skill 下次读取。工作区、缓存或导出权限改变时需重启运行中的浏览器 MCP。
+`downloads`、`workspace` 以及可选的 `vulkan_models_dir`、`vulkan_bin_dir` 必须是 Windows 绝对本地路径（支持中文和空格），不能是 UNC 路径，也不能包含 `..`。配置不合法时浏览器模式以 `SETUP_REQUIRED` 退出。理解和云端偏好由 Skill 下次读取。工作区、缓存或导出权限改变时需重启运行中的浏览器 MCP。Vulkan 资源目录优先级为显式环境变量（含旧别名 `YUYING_VK_*`、`WHISPER_VK_MODELS`）> 用户配置 > 默认 `~/.kinolens-vulkan`；已有 `whisper-cli.exe` 和 `ggml-*.bin` 直接引用原路径，不复制、不移动、不删除、不覆盖，修改配置不需要重装项目。
 
 ### 3.1 用自然语言管理
 
-安装并通过检测后，Agent 执行 `kinolens config offer`，根据 `ask_user` 在首次完成回复里集中询问一次。可回复“全部默认”，也可说“以后优先本地，结果保留十天，禁止整片上传”。主动查看、修改、恢复用 `config show`、`config set`、`config reset`。命令输出含最终值和本次变更的重启提示。运行 `kinolens config --help` 可查看各参数的完整示例。
+安装并通过检测后，Agent 执行 `kinolens config offer`。`offer` 返回结构化 `questions`（`id`、`type`、`prompt`、`description`、`default`、`current`、带说明的 `options`、`allow_custom`、`custom_input`、`cli_flag`）及 `defaults`、`resource_detection`、`display`。支持原生交互式提问卡片的宿主优先用原生组件；不支持的宿主回退到集中式纯文本选项。展示只读结构化结果，写入通过 `config setup` / `config set` 完成，二者解耦。可回复“全部默认”，也可用一句自然语言修改多项；未明确授权的敏感权限（尤其是原片导出）不得自动开启。已提示或已完成的配置不反复询问；取消或中断后可用 `kinolens config offer --reopen` 重新进入设置。主动查看、修改、恢复用 `config show`、`config set`、`config reset`。命令输出含最终值和本次变更的重启提示。运行 `kinolens config --help` 可查看各参数的完整示例。若自动检测到已有 Vulkan 资源，`offer` 只展示已发现路径，不追问资源目录。
 
-浏览器工作区不同于 浏览器下载目录、模型目录及普通 MCP 输出。切换目录不会搬运或清理旧目录，旧缓存也不再由新目录的清理机制管理。不要把含私人文件的目录当作专用工作区。
+浏览器工作区不同于浏览器下载目录、Vulkan 模型/二进制目录及普通 MCP 输出。切换目录不会搬运或清理旧目录，旧缓存也不再由新目录的清理机制管理。不要把含私人文件的目录当作专用工作区。
 
 ## 4. 更新与排错
 
 - 更新源码后，非开发安装要在同一环境重新执行 `python -m pip install .`。更新扩展文件后执行 Prepare，并在使用它的每个浏览器中刷新。
 - 如果安装前浏览器已启动，宿主未连接时可先刷新扩展，再执行 Check。核对扩展 ID、下载目录以及客户端选择的浏览器是否一致。
 - 重新安装后仍无法转写，先在相同环境运行 `kinolens mcp --setup`，核对模型和设备。显式指定 `vulkan` 或 `cuda` 时不会回退。
+- 已有 Vulkan `whisper-cli.exe` 或 GGML 模型时，用 `kinolens config set --vulkan-bin-dir "<目录>" --vulkan-models-dir "<目录>"` 直接引用原路径（支持中文与空格），不用重新安装项目；也可设置兼容环境变量 `KINOLENS_VULKAN_HOME` / `KINOLENS_VULKAN_BIN` / `KINOLENS_VULKAN_MODELS`。
 
 ## 5. MCP 客户端示例
 
@@ -302,7 +305,9 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | 现象 / 错误码 | 可能原因 | 处理 |
 |---|---|---|
 | `BRIDGE_OFFLINE` | 所选浏览器未运行、扩展被禁用、Native Host 未注册，或宿主与扩展 ID 不匹配 | 打开所选浏览器，确认扩展启用，运行 `& $bridge Check -Browser $browser` |
-| `BRIDGE_BUSY` | 同一浏览器已有一个桥接实例（例如 MCP 客户端已启动服务时又运行了 `Check`） | 停止该浏览器的其他实例后重试 |
+| `BRIDGE_BUSY` | 同一浏览器已有 KinoLens MCP 实例占用管道，但无法通过其只读状态通道确认浏览器连接（或该实例为不支持状态查询的旧版本） | 检查该实例状态；不要强杀，必要时正常停止后重试 |
+| `BRIDGE_PERMISSION` | 当前用户无权创建或访问桥接管道，或状态通道所有者校验失败 | 检查本机权限和当前用户会话，不要使用其他用户或提权管道 |
+| `BRIDGE_PIPE_ERROR` | 创建或访问桥接管道的其他系统异常 | 稍后重试；持续出现时查看系统事件与管道状态 |
 | `SETUP_REQUIRED` | `config.json` 缺失或不合法，或 PyAV / FFmpeg 无法启动 | 核对配置，必要时重新 `Install` |
 | `DOMAIN_NOT_ALLOWED` | 地址不是白名单中的 HTTPS 页面，或传入了直链、m3u8、带额外参数的 HLS 演示页地址 | 改用受支持的页面地址 |
 | `AMBIGUOUS_MEDIA` | 无法唯一确认播放器、作品 ID 或 B 站音视频轨 | 确认链接指向具体作品；查看 `bridge-diag.jsonl` 中该任务的诊断 |

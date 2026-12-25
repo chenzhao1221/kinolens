@@ -203,8 +203,14 @@ def _model_candidates(model: str, device: str) -> list[str]:
 
 
 def _vulkan_model_hint(model: str) -> str:
-    name = model if model != "auto" else "large-v3-turbo"
-    return "~" + models.MODEL_SIZES.get(name, "1 GB")
+    if model == "auto":
+        try:
+            from kinolens.vulkan import download as vkdl
+            name, _ = vkdl.auto_model_preview()
+        except Exception:
+            name = models.DEFAULT_VULKAN_AUTO_MODEL
+        return "~" + models.VULKAN_MODEL_SIZES.get(name, "1 GB")
+    return "~" + models.VULKAN_MODEL_SIZES.get(model, "1 GB")
 
 
 def _model_cache_status(model: str, device: str) -> tuple[bool, str]:
@@ -232,6 +238,8 @@ def _model_cache_status(model: str, device: str) -> tuple[bool, str]:
                 return vk.is_ready(model), hint
         except Exception:
             pass
+    if models.is_vulkan_only(model):
+        return False, _vulkan_model_hint(model) + " (Vulkan only)"
     cands = _model_candidates(model, dev)
     cached = any(_repo_cached(models.model_repo(c)) for c in cands)
     if model == "auto" and len(cands) > 1:
@@ -818,7 +826,7 @@ async def _report(ctx: Context, pct: float, message: str) -> None:
 
 
 Lang = Literal["auto", "zh", "en", "ja", "ko", "fr", "de", "es", "ru", "pt", "it", "yue"]
-Model = Literal["auto", "tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]
+Model = Literal["auto", "tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "large-v3-turbo-q5_0"]
 Browser = Literal["chrome", "edge", "firefox", "brave", "chromium", "safari"]
 _VIDEO_DESC = "video_id, results folder, or the path/URL given to watch_video"
 
@@ -833,8 +841,8 @@ _VIDEO_DESC = "video_id, results folder, or the path/URL given to watch_video"
         "offline: platform subtitles are used when they exist, otherwise local Whisper speech recognition (GPU "
         "when available, CPU otherwise); no API key. Results are cached per video, so calling again with the "
         "same video is instant. Typical time: 5–60 s for short subtitled videos, a few minutes for long videos "
-        "without subtitles; the very first speech recognition downloads a model once (~480 MB on CPU, ~1.6 GB "
-        "on GPU). If the reply starts with RUNNING, call watch_video again with the same `video` — it resumes "
+        "without subtitles; the very first speech recognition downloads a model once (~480 MB on CPU, "
+        "~574 MB on Vulkan or ~1.6 GB large-v3-turbo on NVIDIA GPU). If the reply starts with RUNNING, call watch_video again with the same `video` — it resumes "
         "waiting for the same job; do not change options and do not start other videos meanwhile. The reply is "
         "an English overview: metadata, chapters, the list of contact sheets (see them with get_frames), file "
         "paths, and the transcript with [mm:ss] timestamps (truncated at max_chars with a start time for "
@@ -849,7 +857,7 @@ async def watch_video(
     ctx: Context,
     mode: Annotated[Literal["lean", "full", "transcript", "frames"], Field(description="lean = transcript only, no keyframes (default; frames stay extractable on demand with get_frame_at); full = transcript + keyframes + report; transcript = transcript only; frames = keyframes only, no speech recognition (platform subtitles still used)")] = "lean",
     language: Annotated[Lang, Field(description="Spoken language; auto detects it. Set it when you know it for better accuracy")] = "auto",
-    model: Annotated[Model, Field(description="Whisper model used only when the video has no subtitles. auto = large-v3-turbo on Vulkan/NVIDIA GPU, small on CPU")] = "auto",
+    model: Annotated[Model, Field(description="Whisper model used only when the video has no subtitles. auto = existing GGML model on Vulkan (default downloads large-v3-turbo-q5_0, 574 MB), large-v3-turbo on CUDA, small on CPU")] = "auto",
     frame_interval_seconds: Annotated[float | None, Field(ge=0.5, le=120, description="Approximate seconds between keyframes; None = automatic by duration (2–20 s). Use 2 for code/slide-heavy screencasts")] = None,
     cookies_from_browser: Annotated[Browser | None, Field(description="Reuse a browser login for HD or member-only Bilibili / sign-in-gated YouTube. Close Chrome first on Windows")] = None,
     output_dir: Annotated[str | None, Field(description="Absolute folder for the results; default $KINOLENS_OUT_DIR/<name>-<id>")] = None,
@@ -1386,7 +1394,17 @@ def _setup(model: str) -> int:
         dev = "cpu"
         _out(f"  probe failed ({e}); assuming cpu")
 
-    resolved = models.resolve_model(model, dev)
+    if dev == "vulkan":
+        if model == "auto":
+            try:
+                from kinolens.vulkan import download as vkdl
+                resolved = vkdl.auto_model_preview()[0]
+            except Exception:
+                resolved = models.DEFAULT_VULKAN_AUTO_MODEL
+        else:
+            resolved = model
+    else:
+        resolved = models.resolve_model(model, dev)
     cached, hint = _model_cache_status(model, dev)
     _out(f"[2/4] speech model {resolved}" + (" (already cached)" if cached else f" (download {hint})"))
     result_file = Path(tempfile.mkdtemp(prefix="kinolens_setup_")) / "model.json"
@@ -1462,8 +1480,8 @@ def main(argv=None) -> int:
     ap.add_argument("--local-only", action="store_true",
                     help="managed-local mode: accept only local files (optional KINOLENS_MANAGED_DIR root), "
                          "ignore cookies and reject URLs")
-    ap.add_argument("--model", default=os.environ.get("KINOLENS_MODEL") or "auto", choices=list(models.MODEL_NAMES),
-                    help="model to prepare with --setup (default auto)")
+    ap.add_argument("--model", default=os.environ.get("KINOLENS_MODEL") or "auto", choices=list(models.ALL_MODEL_NAMES),
+                    help="model to prepare with --setup (default auto; Vulkan auto uses an existing GGML model or downloads large-v3-turbo-q5_0)")
     ap.add_argument("--browser", action="store_true", help="Windows Edge/Chrome bridge, five job tools plus optional media export")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
     if a.browser:

@@ -47,11 +47,11 @@ kinolens "video.mp4" --profile full
 |---|---|---|
 | 纯 CPU 或不确定 | `python -m pip install .` | `--device cpu` |
 | NVIDIA 显卡（CUDA） | `python -m pip install ".[cuda]"`，需要可用的显卡驱动 | `--device cuda` |
-| AMD 等支持 Vulkan 的显卡（Windows x64） | 先装基础包，再执行 `python -m kinolens.vulkan.backend --install-bin --install-model large-v3-turbo` | `--device vulkan` |
+| AMD 等支持 Vulkan 的显卡（Windows x64） | 先装基础包，再执行 `python -m kinolens.vulkan.backend --install-bin --install-model large-v3-turbo`（或留空自动下载量化版 `large-v3-turbo-q5_0`，约 574 MB） | `--device vulkan` |
 
-默认 `auto` 优先使用已安装的 Vulkan 运行时，失败后尝试 CUDA 或 CPU。显式指定设备时不会换用其他设备。模型默认也为 `auto`，CPU 选 small（约 480 MB），CUDA 选 large-v3-turbo（约 1.6 GB），Vulkan 优先复用已有 GGML 模型，没有时下载 small。先试用可加 `--model tiny`。
+默认 `auto` 优先使用已安装的 Vulkan 运行时，失败后尝试 CUDA 或 CPU。显式指定设备时不会换用其他设备。模型默认也为 `auto`，CPU 选 small（约 480 MB），CUDA 选 large-v3-turbo（约 1.6 GB）；Vulkan 优先复用已有完整版 `large-v3-turbo`，其次量化版 `large-v3-turbo-q5_0`，再按兼容顺序复用其他已有 GGML 模型，没有任何可用模型时默认下载量化版 `large-v3-turbo-q5_0`（约 574 MB）。先试用可加 `--model tiny`。
 
-Vulkan 后端及预编译包适配自上游项目（致谢与许可证见 [NOTICE](NOTICE)），仅支持 Windows x64。其他平台可以自行准备本机可执行的 whisper-cli。已有安装可设置 `KINOLENS_VULKAN_BIN` 指向程序目录、`KINOLENS_VULKAN_MODELS` 指向 GGML 目录。默认目录为 `~/.kinolens-vulkan/bin` 和 `~/.kinolens-vulkan/models`。
+Vulkan 后端及预编译包适配自上游项目（致谢与许可证见 [NOTICE](NOTICE)），仅支持 Windows x64。其他平台可以自行准备本机可执行的 whisper-cli。已有安装可设置 `KINOLENS_VULKAN_BIN` 指向程序目录、`KINOLENS_VULKAN_MODELS` 指向 GGML 目录，或用 `kinolens config set --vulkan-bin-dir "<目录>" --vulkan-models-dir "<目录>"` 直接引用已有资源（支持中文和空格路径，不复制大文件；显式环境变量优先于用户配置，用户配置优先于默认目录）。默认目录为 `~/.kinolens-vulkan/bin` 和 `~/.kinolens-vulkan/models`。
 
 ## 怎么拿到结果
 
@@ -110,7 +110,7 @@ Processing can take minutes, and most hosts cap a tool call at about a minute. S
 
 Progress notifications are sent every 1.5 s for hosts that display them. One video is processed at a time per server; extra requests queue.
 
-**First run:** the first speech recognition downloads a Whisper model once (~480 MB `small` on CPU, ~1.6 GB `large-v3-turbo` on GPU). `kinolens mcp --setup` does this ahead of time; otherwise the `RUNNING` line says "first run downloads ~… this can take several minutes".
+**First run:** the first speech recognition downloads a Whisper model once (~480 MB `small` on CPU, ~574 MB `large-v3-turbo-q5_0` on Vulkan, ~1.6 GB `large-v3-turbo` on NVIDIA GPU). `kinolens mcp --setup` does this ahead of time; otherwise the `RUNNING` line says "first run downloads ~… this can take several minutes".
 
 ## Environment
 
@@ -132,7 +132,7 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 
 | Option | Use |
 |---|---|
-| `--model auto` | Whisper model: `auto` / `tiny` / `base` / `small` / `medium` / `large-v3` / `large-v3-turbo`. `auto` = large-v3-turbo on CUDA, small on CPU, available GGML model on Vulkan |
+| `--model auto` | Whisper model: `auto` / `tiny` / `base` / `small` / `medium` / `large-v3` / `large-v3-turbo` / `large-v3-turbo-q5_0`（仅 Vulkan）。`auto` = existing GGML model on Vulkan (default download `large-v3-turbo-q5_0`), `large-v3-turbo` on CUDA, `small` on CPU |
 | `--device cpu` | force CPU (`auto` / `cuda` / `vulkan` / `cpu`) |
 | `--interval 3` | roughly one keyframe every N seconds. Default by duration: 2 s under 1 min, 3 s under 3 min, 6 s under 10 min, 12 s under 30 min, 20 s beyond |
 | `--frames 30` | maximum number of keyframes (default by duration, cap 150; 300 with `--interval`) |

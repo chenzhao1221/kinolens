@@ -12,7 +12,7 @@ import importlib.util
 import os
 import sys
 
-from .models import MODEL_SIZES, model_repo, resolve_model  # noqa: F401  (re-exported; pure helpers live in models.py)
+from .models import MODEL_SIZES, is_vulkan_only, model_repo, resolve_model  # noqa: F401  (re-exported; pure helpers live in models.py)
 
 
 def _add_cuda_dlls() -> None:
@@ -75,7 +75,16 @@ def _require_faster_whisper() -> None:
         raise RuntimeError("faster-whisper 未安装，请在当前 Python 环境运行 python -m pip install faster-whisper。")
 
 
+def _require_faster_whisper_model(model_name: str) -> None:
+    if is_vulkan_only(model_name):
+        raise RuntimeError(
+            f"模型 {model_name} 仅用于 Vulkan (whisper.cpp)，不能用于 CPU/CUDA 的 faster-whisper；"
+            "请改用 --device vulkan，或换成 large-v3-turbo / small 等其他模型。"
+        )
+
+
 def _load(model_name: str, device: str, compute_type: str, log):
+    _require_faster_whisper_model(model_name)
     _require_faster_whisper()
     from faster_whisper import WhisperModel
     try:
@@ -227,6 +236,7 @@ def prepare_model(model_name: str = "auto", device: str = "auto", log=print) -> 
     _add_cuda_dlls()
     dev, ct = _pick_original_device(req)
     name = resolve_model(model_name, dev)
+    _require_faster_whisper_model(name)
     log(f"  模型 {name}，设备 {dev} ({ct})；首次使用会下载模型，请耐心等待")
     try:
         model = _load(name, dev, ct, log)

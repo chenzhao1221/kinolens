@@ -16,6 +16,15 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 默认安装包含 CPU 转写、URL 下载、FFmpeg、PyAV 和 Windows 桥接。NVIDIA 可安装 `".[cuda]"`，Windows x64 的 Vulkan 可按 [README](README.md) 单独准备。默认设备与模型均为 `auto`。保留已有模型和设备设置。
 
+**优先复用已有 Vulkan 资源。** 需要 Vulkan 时先做只读检测：查看本机是否已有 `whisper-cli.exe` 和 `ggml-*.bin`（默认 `~/.kinolens-vulkan/bin`、`~/.kinolens-vulkan/models`，以及已有环境变量 `KINOLENS_VULKAN_HOME` / `KINOLENS_VULKAN_BIN` / `KINOLENS_VULKAN_MODELS` 和兼容别名 `YUYING_VK_*`、`WHISPER_VK_MODELS`）。已有资源直接引用原路径，不要复制到 C 盘、不要移动/删除/覆盖：
+
+~~~powershell
+& $py -m kinolens.vulkan.backend   # 只读显示 whisper-cli、models、auto model
+& $py -m kinolens config set --vulkan-bin-dir "D:\已有 工具\whisper-vulkan\bin" --vulkan-models-dir "D:\已有 模型\ggml"
+~~~
+
+路径支持 Windows 绝对路径、中文和空格（含空格时加引号）。优先级为显式环境变量（含旧别名）> 用户配置 > 默认目录。修改配置不需要重新安装项目。Vulkan `auto` 优先复用已有完整版 `large-v3-turbo`，其次量化版 `large-v3-turbo-q5_0`，再按兼容顺序复用其他已有模型（如 `small`）；都没有时默认下载量化版 `large-v3-turbo-q5_0`（约 574 MB，来自 HuggingFace `ggerganov/whisper.cpp`，下载保留断点续传并按官方 SHA-256 与大小校验）。显式指定模型时尊重用户选择。CPU/CUDA 的 faster-whisper 模型选择不变。
+
 - Claude Code 可用 `& $py -m kinolens --install-skill` 安装到当前用户的 `~/.claude/skills/kinolens/SKILL.md`。其他宿主按其支持的技能目录加载 [仓库 Skill](src/kinolens/skill/SKILL.md)，指定实际命令路径。确认安装的是本次更新的 Skill。
 - 只接入 MCP 并不会加载 Skill。若宿主无法执行本机命令，明确说明偏好管理尚不可用，不假称已写入配置。Agent 可直接用 `& $py -m kinolens config ...` 执行下文命令。
 
@@ -29,17 +38,19 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 | 本地受限 | `["-m","kinolens.mcp_server","--local-only"]` | 6 个普通工具，仅本地文件，可再通过 KINOLENS_MANAGED_DIR 限定目录 |
 | 普通 | `["-m","kinolens.mcp_server"]` | 6 个普通工具，另可按已安装依赖处理支持的 URL |
 
-**Windows 浏览器模式**按[部署手册](docs/browser-bridge.md)执行 `.\.venv\Scripts\kinolens-bridge.exe Prepare`，手动加载扩展，再执行同一命令的 `Install`、`Check`。Chrome 三步均加 `-Browser Chrome`，配置命令和 MCP 进程都设置 `KINOLENS_BRIDGE_BROWSER=Chrome`。检查前停止对应浏览器的 MCP。确认握手、下载目录与 `All checks passed.`。旧扩展首次迁移到固定 ID 时重新加载并注册。两个浏览器分别保留自己的偏好。不把登录票据或媒体地址传给模型。
+**Windows 浏览器模式**按[部署手册](docs/browser-bridge.md)执行 `.\.venv\Scripts\kinolens-bridge.exe Prepare`，手动加载扩展，再执行同一命令的 `Install`、`Check`。Chrome 三步均加 `-Browser Chrome`，配置命令和 MCP 进程都设置 `KINOLENS_BRIDGE_BROWSER=Chrome`。确认握手、下载目录与 `All checks passed.`。旧扩展首次迁移到固定 ID 时重新加载并注册。两个浏览器分别保留自己的偏好。不把登录票据或媒体地址传给模型。`Check` 为只读检测：若同一用户已有 KinoLens MCP 实例且其状态通道确认桥接在线，会直接通过并说明已有实例；已有实例但无法确认连接时报告 `BRIDGE_BUSY`，权限问题报告 `BRIDGE_PERMISSION`，其他管道异常报告 `BRIDGE_PIPE_ERROR`。不要强制结束用户已有 MCP 进程。
 
 **普通或本地受限模式**可运行 `& $py -m kinolens mcp --check` 检查入口，检查实际工具列表和 `list_videos`。需要准备语音模型时用 `& $py -m kinolens mcp --setup`，核对模型与冒烟结果，区分失败和跳过。入口检查不代表转写已验证。若要端到端验证，用已获准的本地样片。不要为检测视频能力把整片发到云端。
 
 ## 3. 第一条安装完成回复
 
-通过所选环境的检测后，按 [Skill 的首次回复流程](src/kinolens/skill/SKILL.md) 运行 `& $py -m kinolens config offer`。仅在 `ask_user=true` 时，**在同一条完成回复中**列出以下五项并邀请一次作答。替换为输出中的实际值，保留升级前已有选择。不成功时先说明哪项检测未通过，不标记为已提示。
+通过所选环境的检测后，按 [Skill 的首次回复流程](src/kinolens/skill/SKILL.md) 运行 `& $py -m kinolens config offer`。仅在 `ask_user=true` 时，**在同一条完成回复中**展示首次偏好设置并邀请一次作答。`offer` 返回结构化 `questions`（选项、说明、默认值、自定义输入类型、`cli_flag`）与 `display`；宿主支持原生交互式提问卡片时优先用原生组件渲染，不支持时回退到一条集中式纯文本选项（带齐全部选项和默认值，见下方模板）。替换为输出中的实际值，保留升级前已有选择。不成功时先说明哪项检测未通过，不标记为已提示。
 
 > KinoLens（影镜）已安装，［已验证的检测结果］。理解方式默认 auto 智能选择，也可选 local 本地转写加按需抽帧，或 native 优先宿主原生理解。浏览器工作区为［workspace 绝对路径］，可换本地目录。原片 30 分钟、结果 30 天、容量 20 GiB。原片导出默认关闭，开启后仍需明确要求。云端理解默认首次发送完整视频前询问，可选始终允许、每次询问、始终禁止，传输整片可能消耗额度。回复“全部默认”或一句话说想改的几项就行。
 
-“全部默认”运行 `& $py -m kinolens config setup`，个性化答复一次附上相关参数。日常使用 show、set、reset。读取输出说明最终设置和是否需重启。用户暂不选择时照常可用，不重复提示。运行 `& $py -m kinolens config --help` 查看配置命令与示例。
+- 资源目录（`vulkan_bin_dir`、`vulkan_models_dir`）仅在未自动发现现有资源时出现在 `questions` 中；`resource_detection.auto_detected=true` 时只在回复中展示已发现的现有路径，不额外提问。已发现的路径直接引用，不复制。
+- “全部默认”运行 `& $py -m kinolens config setup`。一句自然语言修改多项时，一次翻译成多个 `setup`/`set` 参数，例如“以后优先本地，结果留十天，别把整片发到云端”对应 `& $py -m kinolens config set --understanding local --ttl 864000 --cloud-video-policy never`。未明确授权的敏感权限（尤其原片导出）不得自动开启。不要反复询问已提示或已完成的配置；用户取消或中断配置后不要确认 `setup`，之后需要时可运行 `& $py -m kinolens config offer --reopen` 主动重新进入，或直接 `config set`/`setup`。
+- 日常使用 show、set、reset。读取输出说明最终设置和是否需重启。用户暂不选择时照常可用，不重复提示。运行 `& $py -m kinolens config --help` 查看配置命令与示例。
 
 ## 4. 调用核对
 

@@ -1,10 +1,13 @@
 """GGML model catalogue, local lookup and optional downloads for whisper.cpp.
 
 Models already present in any of ``paths.models_dirs()`` are reused; a missing
-model is downloaded into ``paths.primary_models_dir()`` with resume support.
+model is downloaded into ``paths.primary_models_dir()`` with resume support and
+integrity verification against the official HuggingFace ggerganov/whisper.cpp
+metadata (SHA-256 + exact byte size).
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import sys
@@ -29,12 +32,34 @@ MODEL_FILES: dict[str, str] = {
     "medium": "ggml-medium.bin",
     "large-v3": "ggml-large-v3.bin",
     "large-v3-turbo": "ggml-large-v3-turbo.bin",
+    "large-v3-turbo-q5_0": "ggml-large-v3-turbo-q5_0.bin",
     "turbo": "ggml-large-v3-turbo.bin",
     "large": "ggml-large-v3.bin",
 }
 
-# auto preference order: turbo is both fast and accurate on Vulkan
-AUTO_PREFERENCE = ("large-v3-turbo", "medium", "small", "base", "tiny")
+# Canonical catalogue keys (no aliases). Order is meaningful for error messages.
+MODEL_KEYS = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "large-v3-turbo-q5_0")
+
+# Exact aliases only: never use substring matching, or "large-v3-turbo-q5_0"
+# would be misidentified as the full "large-v3-turbo" model.
+MODEL_ALIASES = {
+    "turbo": "large-v3-turbo",
+    "large": "large-v3",
+    "large-v3-turbo-q5-0": "large-v3-turbo-q5_0",
+}
+
+# auto preference order: full turbo first (existing installs), then the smaller
+# quantized turbo; other already-present models keep the original fallback order.
+AUTO_PREFERENCE = (
+    "large-v3-turbo",
+    "large-v3-turbo-q5_0",
+    "medium",
+    "small",
+    "base",
+    "tiny",
+)
+# What auto downloads when no usable local model exists.
+DEFAULT_AUTO_MODEL = "large-v3-turbo-q5_0"
 
 MODEL_SIZES_MB = {
     "ggml-tiny.bin": 75,
@@ -43,29 +68,48 @@ MODEL_SIZES_MB = {
     "ggml-medium.bin": 1500,
     "ggml-large-v3.bin": 2900,
     "ggml-large-v3-turbo.bin": 1600,
+    "ggml-large-v3-turbo-q5_0.bin": 574,
+}
+
+# Official metadata from https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main
+# (LFS sha256 + exact size). Used to verify downloaded model files.
+MODEL_SIZE_BYTES = {
+    "ggml-tiny.bin": 77691713,
+    "ggml-base.bin": 147951465,
+    "ggml-small.bin": 487601967,
+    "ggml-medium.bin": 1533763059,
+    "ggml-large-v3.bin": 3095033483,
+    "ggml-large-v3-turbo.bin": 1624555275,
+    "ggml-large-v3-turbo-q5_0.bin": 574041195,
+}
+MODEL_SHA256 = {
+    "ggml-tiny.bin": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    "ggml-base.bin": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+    "ggml-small.bin": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+    "ggml-medium.bin": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+    "ggml-large-v3.bin": "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+    "ggml-large-v3-turbo.bin": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+    "ggml-large-v3-turbo-q5_0.bin": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
 }
 
 
 def canonical_name(model_name: str) -> str:
-    """Map a kinolens model name / alias / file name to a catalogue key."""
-    key = (model_name or "auto").strip().lower().replace("_", "-")
-    if not key or key == "auto":
+    """Map a kinolens model name / alias / file name to an exact catalogue key."""
+    raw = (model_name or "auto").strip().lower()
+    if not raw or raw == "auto":
         return "auto"
+    key = raw
     if key.endswith(".bin"):
         key = key[:-4]
     if key.startswith("ggml-"):
         key = key[len("ggml-"):]
-    if key in MODEL_FILES and key != "turbo":
+    if key in MODEL_KEYS:
         return key
-    if key == "turbo":
-        return "large-v3-turbo"
-    if key == "large":
-        return "large-v3"
-    for k in ("large-v3-turbo", "large-v3", "medium", "small", "base", "tiny"):
-        if k in key:
-            return k
+    if key in MODEL_ALIASES:
+        return MODEL_ALIASES[key]
     raise ValueError(
-        f"不支持的 Vulkan Whisper 模型：{model_name!r}（可用：tiny, base, small, medium, large-v3, large-v3-turbo, auto）"
+        f"不支持的 Vulkan Whisper 模型：{model_name!r}（可用：tiny, base, small, medium, large-v3, "
+        "large-v3-turbo, large-v3-turbo-q5_0, auto）"
     )
 
 
@@ -89,17 +133,62 @@ def find_model(name: str) -> Path | None:
     return None
 
 
-def find_any_auto() -> Path | None:
+def auto_model_preview() -> tuple[str, Path | None]:
+    """The model ``auto`` would use now (without downloading) and its path if local."""
     for cand in AUTO_PREFERENCE:
         p = find_model(cand)
         if p is not None:
-            return p
-    return None
+            return cand, p
+    return DEFAULT_AUTO_MODEL, None
+
+
+def find_any_auto() -> Path | None:
+    return auto_model_preview()[1]
+
+
+def describe_auto_model() -> str:
+    name, path = auto_model_preview()
+    if path is not None:
+        return f"  auto model  : {name} ({path})"
+    mb = MODEL_SIZES_MB.get(model_filename(name))
+    return (f"  auto model  : {name} (not downloaded; default download"
+            + (f" ~{mb} MB" if mb else "") + ")")
 
 
 def model_path(name: str) -> Path:
     """Where a model would be downloaded to (primary dir)."""
     return paths.primary_models_dir() / model_filename(name)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_model_file(path: Path, name: str | None = None) -> None:
+    """Verify a downloaded ggml file against official size and SHA-256 metadata."""
+    p = Path(path)
+    fname = p.name if name is None else model_filename(name)
+    expected_size = MODEL_SIZE_BYTES.get(fname)
+    expected_sha = MODEL_SHA256.get(fname)
+    if expected_size is not None:
+        try:
+            actual_size = p.stat().st_size
+        except OSError as e:
+            raise RuntimeError(f"模型文件不存在或无法读取：{p}（{e}）") from e
+        if actual_size != expected_size:
+            raise RuntimeError(
+                f"模型文件大小不符：{fname} 实际 {actual_size} 字节，官方应为 {expected_size} 字节"
+            )
+    if expected_sha is not None:
+        actual_sha = sha256_file(p)
+        if actual_sha.lower() != expected_sha.lower():
+            raise RuntimeError(
+                f"模型文件完整性校验失败：{fname} SHA-256 {actual_sha} 与官方 {expected_sha} 不一致"
+            )
 
 
 # --------------------------------------------------------------------------- download helpers
@@ -113,17 +202,28 @@ def _progress(done: int, total: int, label: str) -> None:
     sys.stderr.flush()
 
 
-def fetch(url: str, dest: Path, label: str = "下载", retries: int = 1) -> Path:
+def fetch(url: str, dest: Path, label: str = "下载", retries: int = 1,
+          expected_size: int | None = None, expected_sha256: str | None = None) -> Path:
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(str(dest) + ".part")
     last_err: Exception | None = None
     for attempt in range(retries + 1):
-        pos = tmp.stat().st_size if tmp.exists() else 0
-        req = urllib.request.Request(url, headers={"User-Agent": UA})
-        if pos:
-            req.add_header("Range", f"bytes={pos}-")
         try:
+            pos = tmp.stat().st_size if tmp.exists() else 0
+            if expected_size is not None and pos == expected_size:
+                # A previous run finished the .part file but stopped before rename.
+                if expected_sha256 and sha256_file(tmp).lower() == expected_sha256.lower():
+                    tmp.replace(dest)
+                    return dest
+                tmp.unlink(missing_ok=True)
+                pos = 0
+            if expected_size is not None and pos > expected_size:
+                tmp.unlink(missing_ok=True)
+                pos = 0
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            if pos:
+                req.add_header("Range", f"bytes={pos}-")
             with urllib.request.urlopen(req, timeout=60) as r:
                 resuming = getattr(r, "status", 200) == 206
                 total = int(r.headers.get("Content-Length") or 0) + (pos if resuming else 0)
@@ -142,6 +242,20 @@ def fetch(url: str, dest: Path, label: str = "下载", retries: int = 1) -> Path
                             last_pct = pct
                             _progress(done, total, label)
             sys.stderr.write("\n")
+            if expected_size is not None:
+                actual_size = tmp.stat().st_size if tmp.exists() else 0
+                if actual_size != expected_size:
+                    tmp.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"下载文件大小不符：{tmp.name} 实际 {actual_size} 字节，应为 {expected_size} 字节"
+                    )
+            if expected_sha256:
+                actual = sha256_file(tmp)
+                if actual.lower() != expected_sha256.lower():
+                    tmp.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        f"下载文件 SHA-256 校验失败：实际 {actual}，应为 {expected_sha256}"
+                    )
             tmp.replace(dest)
             return dest
         except Exception as e:  # noqa: BLE001 - many network error types
@@ -171,11 +285,15 @@ def ensure_model(name: str, log=print) -> Path:
     mb = MODEL_SIZES_MB.get(fname)
     log(f"  模型 {fname} 不存在，开始下载" + (f"（约 {mb} MB）" if mb else "") + "…")
     log("  提示：国内网络慢可设 KINOLENS_VULKAN_HF_MIRROR=1 直接走镜像")
+    expected_size = MODEL_SIZE_BYTES.get(fname)
+    expected_sha = MODEL_SHA256.get(fname)
     errs: list[str] = []
     for url in _hf_urls(fname):
         try:
-            fetch(url, p, label=f"下载 {fname}")
+            fetch(url, p, label=f"下载 {fname}", expected_size=expected_size, expected_sha256=expected_sha)
             log(f"  已保存到 {p}")
+            if expected_sha:
+                log("  已完成官方大小与 SHA-256 完整性校验")
             return p
         except Exception as e:  # noqa: BLE001
             errs.append(str(e))
@@ -228,9 +346,10 @@ def install_binaries(log=print, force: bool = False) -> list[str]:
     tmp_zip = paths.app_dir() / BIN_ASSET
     log("  下载 whisper-cli 二进制包（约 48 MB）…")
     fetch(_release_url(BIN_ASSET), tmp_zip, label="下载二进制")
-    files = _unzip_into(tmp_zip, paths.bin_dirs()[0])
+    target = paths.bin_install_dir()
+    files = _unzip_into(tmp_zip, target)
     tmp_zip.unlink(missing_ok=True)
-    log(f"  已解压 {len(files)} 个文件到 {paths.bin_dirs()[0]}")
+    log(f"  已解压 {len(files)} 个文件到 {target}")
     return files
 
 
@@ -241,7 +360,7 @@ def install_fallback_icd(source, log=print) -> list[str]:
     """
     import shutil
 
-    target = paths.bin_dirs()[0] / "icd"
+    target = paths.bin_install_dir() / "icd"
     src = Path(source).expanduser()
     if not src.exists():
         raise RuntimeError(f"路径不存在：{src}")

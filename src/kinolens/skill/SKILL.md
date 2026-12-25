@@ -11,8 +11,9 @@ description: 用 KinoLens（影镜）分析本地视频、音频和授权视频�
 
 命令入口为 `kinolens`，也可用安装本项目的 Python 执行 `-m kinolens`。所有 `config` 命令在宿主本机执行，读取 JSON 输出。不要将用户的原话拼成 shell 命令。没有本地命令权限时明确说明不能保存或验证偏好，不猜测已有权限，默认不外发、不导出。
 
-- 安装完成且相应环境检查成功后，生成第一条完成回复前运行一次 `kinolens config offer`。只在返回 `ask_user=true` 时把下列内容合在这一条回复中。展示真实的 `workspace` 绝对路径及实际配置值。升级时注明已保留的自定义值。不要逐项提问，也不要等用户填完才能使用。
-- 可按此格式组织首次回复，替换括号中的内容。只报告已验证的模式。
+- 安装完成且相应环境检查成功后，生成第一条完成回复前运行一次 `kinolens config offer`。`offer` 返回结构化 `questions`（每项含 `id`、`type`、`prompt`、`description`、`default`、`current`、`options`（`value`/`label`/`description`/`default`/`selected`）、`allow_custom`、`custom_input`、`cli_flag`）以及 `defaults`、`resource_detection`、`display`。只在 `ask_user=true` 时展示。展示与写入分离：展示只读 `questions`/`display`，写入必须通过 `setup`/`set` 命令。
+- 宿主支持原生交互式提问卡片（如原生用户提问组件）时，优先用原生组件渲染 `questions`；不支持时回退为一条集中式纯文本选项，带齐全部选项与默认值。不要逐项追问，也不要等用户填完才能使用。
+- 可按此格式组织首次回复，替换括号中的内容。只报告已验证的模式。若 `questions` 含 `vulkan_bin_dir` / `vulkan_models_dir`（仅在未自动发现现有资源时出现），在首批五项后追加可选资源目录项；若 `resource_detection.auto_detected=true`，只说明已发现并直接引用的路径，不要提问。
 
 > KinoLens（影镜）已安装，[实际检查结果]。以下五项可以一次选好。
 >
@@ -22,12 +23,16 @@ description: 用 KinoLens（影镜）分析本地视频、音频和授权视频�
 > 4. 原片导出默认关闭。开启后也只在你明确要求时单次导出。
 > 5. 云端理解默认首次发送完整视频前询问，可选始终允许、每次询问或始终禁止。发送会传输完整视频，可能消耗额度。
 >
+> [可选：本机已有 Vulkan 资源 [已发现路径]，直接引用不复制 / 需要时再选 whisper-cli 与 GGML 模型目录。]
+>
 > 回复“全部默认”或一句话说出想改的几项即可。没提到的保持上面的值。
 
-- `offer` 记录已提示，`setup` 才确认完成。用户暂不回复，沿用现有值，日常不再问。首次答复“全部默认”运行 `kinolens config setup`。有自定义项时一次传给 `setup`。全新安装未提的字段用默认值，升级保留已有值。
+- “全部默认”运行 `kinolens config setup`。用户用一句自然语言说想改多项时，翻译成一次 `kinolens config setup` 或 `config set`，传多个参数。未明确授权的敏感权限（尤其 `allow_media_export`）不得自动开启；只使用 `questions` 中声明的默认值，或用户明确选择的值。
+- `offer` 记录已提示，`setup` 才确认完成。已提示或已完成时不反复询问；用户取消或中断配置时不要运行 `setup` 确认，之后用户想再次配置时可用 `kinolens config offer --reopen` 主动重新进入，或直接 `config set`/`config setup`。全新安装未提的字段用默认值，升级保留已有值。
 - 日常分析前和查看偏好时用 `kinolens config show`。日常修改用 `kinolens config set`，只传明确要改的项。仅在明确要求恢复所有偏好时运行 `kinolens config reset`。单项恢复用 set 传对应默认值。一次性分析请求不更改长期偏好。
-- setup 和 set 可组合 `--understanding auto|local|native`、`--workspace <本地绝对目录>`、`--media-ttl 1800`、`--ttl 2592000`（均为正整数秒）、`--capacity-gib 20`、`--allow-media-export true|false`、`--cloud-video-policy ask_first|always|ask_each|never`。例，“以后优先本地，结果留十天，别把整片发到云端”对应 `kinolens config set --understanding local --ttl 864000 --cloud-video-policy never`。
-- 成功后按返回数据说明最终值及 `restart_browser_mcp`。若为真，运行中的浏览器 MCP 需重启才能完整生效。偏好立即供 Skill 决策。失败就说明未保存。浏览器工作区、浏览器下载目录 `downloads`、普通 MCP 输出 `local_output`、模型目录相互独立。改工作区不会迁移或删除旧数据，旧目录内容不再自动回收。路径含糊时先确认指哪个目录。
+- setup 和 set 可组合 `--understanding auto|local|native`、`--workspace <本地绝对目录>`、`--media-ttl 1800`、`--ttl 2592000`（均为正整数秒）、`--capacity-gib 20`、`--allow-media-export true|false`、`--cloud-video-policy ask_first|always|ask_each|never`、`--vulkan-models-dir <本地绝对目录>`、`--vulkan-bin-dir <本地绝对目录>`。路径支持 Windows 绝对路径、中文和空格，含空格的路径加引号。例，“以后优先本地，结果留十天，别把整片发到云端”对应 `kinolens config set --understanding local --ttl 864000 --cloud-video-policy never`。
+- 已有 whisper-cli 或 GGML 模型时优先通过 `--vulkan-bin-dir` / `--vulkan-models-dir` 直接引用原目录，不复制大文件、不移动、不删除、不覆盖。优先级为显式环境变量（含旧别名）> 用户配置 > 默认目录；修改这些配置不需要重新安装项目。Vulkan `auto` 优先复用已有完整版 `large-v3-turbo`，其次量化版 `large-v3-turbo-q5_0`，再按兼容顺序复用其他已有模型；都没有时默认下载量化版 `large-v3-turbo-q5_0`（约 574 MB）。显式指定模型时尊重用户选择。
+- 成功后按返回数据说明最终值及 `restart_browser_mcp`。若为真，运行中的浏览器 MCP 需重启才能完整生效。偏好立即供 Skill 决策。失败就说明未保存。浏览器工作区、浏览器下载目录 `downloads`、普通 MCP 输出 `local_output`、模型目录和 Vulkan 资源目录相互独立。改工作区不会迁移或删除旧数据，旧目录内容不再自动回收。路径含糊时先确认指哪个目录。
 
 ## 选择理解方式
 

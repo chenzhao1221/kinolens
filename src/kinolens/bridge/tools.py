@@ -15,7 +15,7 @@ from pydantic import Field, BaseModel, ConfigDict
 from kinolens import frames, __version__
 from kinolens.mcp_server import _jpeg, _FF, lifespan
 from . import media
-from .ipc import Link
+from .ipc import Link, probe_status
 from .jobs import Manager, owned, remove_files
 from .policy import Config, Failure, require, number, local_directory
 
@@ -200,17 +200,47 @@ def browser_tools(manager):
     return app
 
 
+def _check_bridge(cfg):
+    """Read-only self-check that also recognises an already running MCP bridge.
+
+    A busy main pipe is never treated as a successful handshake: only the
+    existing instance's status channel can confirm its browser connection is
+    verified online.  No other process is killed.
+    """
+    name = os.environ.get("KINOLENS_BRIDGE_BROWSER", "Edge")
+    try:
+        link = Link(cfg.extension)
+    except Failure as exc:
+        if exc.code != "BRIDGE_BUSY":
+            raise
+        status = probe_status(cfg.extension)
+        state = status.get("state")
+        if state == "online":
+            pid = status.get("pid")
+            extra = f" pid {pid}" if pid else ""
+            print(f"{name} PING/PONG OK (existing MCP instance{extra} already verified online)", file=sys.stderr)
+            return 0
+        if state == "permission":
+            raise Failure("BRIDGE_PERMISSION") from None
+        if state == "error":
+            raise Failure("BRIDGE_PIPE_ERROR") from None
+        failure = Failure("BRIDGE_BUSY")
+        print(failure.code, failure.public()["message"], file=sys.stderr)
+        return 1
+    try:
+        require(link.online.wait(12), "BRIDGE_OFFLINE")
+        print(f"{name} PING/PONG OK", file=sys.stderr)
+        return 0
+    finally:
+        link.close()
+
+
 def serve(check=False):
     try:
         cfg = Config.load()
-        link = Link(cfg.extension)
         if check:
-            try:
-                require(link.online.wait(12), "BRIDGE_OFFLINE")
-                print(f"{os.environ.get('KINOLENS_BRIDGE_BROWSER', 'Edge')} PING/PONG OK", file=sys.stderr)
-                return 0
-            finally:
-                link.close()
+            return _check_bridge(cfg)
+        link = Link(cfg.extension)
         manager = Manager(cfg, link)
         browser_tools(manager).run(transport="stdio")
         return 0

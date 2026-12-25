@@ -28,7 +28,9 @@ def config_path():
 MESSAGES = {
     "DOMAIN_NOT_ALLOWED": "只接受受支持站点的 HTTPS 视频页面。",
     "BRIDGE_OFFLINE": "请打开所选浏览器，检查扩展和当前用户的 Native Host 注册。",
-    "BRIDGE_BUSY": "当前浏览器已有一个桥接实例，请先停止它。",
+    "BRIDGE_BUSY": "已有 KinoLens MCP 实例占用桥接管道，但无法确认浏览器连接；请检查该实例或稍后重试。",
+    "BRIDGE_PERMISSION": "当前用户无法创建或访问桥接管道，请检查本机权限和管道访问控制。",
+    "BRIDGE_PIPE_ERROR": "创建或访问本机桥接管道时发生系统错误，请稍后重试。",
     "AMBIGUOUS_MEDIA": "无法确认当前作品或音视频轨归属。",
     "FAILED_SNIFF_TIMEOUT": "未找到目标媒体，请检查后台播放权限。",
     "UNSUPPORTED_STREAM_TYPE": "不支持这种播放清单、加密或直播。",
@@ -105,12 +107,21 @@ class Config:
     cloud_video_policy: str = "ask_first"
     setup_prompted: bool = False
     setup_complete: bool = False
+    vulkan_models_dir: str = ""
+    vulkan_bin_dir: str = ""
 
     @classmethod
     def parse(cls, obj, *, require_bridge=True):
         require(isinstance(obj, dict))
         data = obj.copy()
         data["workspace"] = local_directory(data.get("workspace", config_path().parent / "cache"))
+        for key in ("vulkan_models_dir", "vulkan_bin_dir"):
+            value = data.get(key, "")
+            require(isinstance(value, str))
+            if value.strip():
+                data[key] = str(local_directory(value.strip()))
+            else:
+                data[key] = ""
         if require_bridge or "downloads" in data or "extension" in data:
             require(re.fullmatch("[a-p]{32}", data.get("extension", "")))
             data["downloads"] = local_directory(data.get("downloads", ""))
@@ -119,6 +130,7 @@ class Config:
         require(all(type(i) is int and i > 0 for i in (c.ttl, c.media_ttl, c.limit, c.capacity)))
         require(c.understanding in MODES and c.cloud_video_policy in CLOUD)
         require(all(type(b) is bool for b in (c.allow_media_export, c.setup_prompted, c.setup_complete)))
+        require(isinstance(c.vulkan_models_dir, str) and isinstance(c.vulkan_bin_dir, str))
         return c
 
     @classmethod
