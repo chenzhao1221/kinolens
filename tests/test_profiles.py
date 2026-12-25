@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from yueying import cli, download, ffm, managed, query, report, store
-from yueying import mcp_server as S
+from kinolens import cli, download, ffm, managed, query, report, store
+from kinolens import mcp_server as S
 
 REPO = Path(__file__).resolve().parents[1]
 
 
 def run_cli(args, env, timeout=600):
-    return subprocess.run([sys.executable, "-m", "yueying.cli", *args], capture_output=True, text=True,
+    return subprocess.run([sys.executable, "-m", "kinolens.cli", *args], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", env=env, timeout=timeout)
 
 
@@ -156,7 +156,7 @@ def test_query_reads_lean_and_missing_export_manifests(tmp_path):
 
 def test_silent_audio_track_cli_succeeds_with_empty_text(tmp_path, TEST_MP4, monkeypatch, capsys):
     """An empty recognition result is a successful run with empty transcript, not an index error."""
-    from yueying import asr
+    from kinolens import asr
 
     def fake_transcribe(wav, model_name, device, language, duration, log=print):
         log("  模型 small，设备 vulkan (f16)；推理走 Fake Vulkan")
@@ -178,7 +178,7 @@ def test_silent_audio_track_cli_succeeds_with_empty_text(tmp_path, TEST_MP4, mon
 def test_refresh_never_deletes_user_source_inside_entry(tmp_path, monkeypatch, NOAUDIO_MP4):
     """Even inside an auto-named output entry, the user's local source is read-only."""
     root = tmp_path / "root"
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(root))
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(root))
     entry = store.entry_dir(str(NOAUDIO_MP4), root)
     entry.mkdir(parents=True)
     src = entry / "user_source.mp4"
@@ -333,8 +333,8 @@ def test_cli_local_only_rejects_urls_and_ignores_cookies(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(cli, "download", boom)
     monkeypatch.setattr(cli, "list_entries", boom)
-    monkeypatch.setenv("YUEYING_MANAGED_DIR", str(managed_dir))
-    monkeypatch.setenv("YUEYING_COOKIES_FROM_BROWSER", "chrome")
+    monkeypatch.setenv("KINOLENS_MANAGED_DIR", str(managed_dir))
+    monkeypatch.setenv("KINOLENS_COOKIES_FROM_BROWSER", "chrome")
 
     # URL is refused even with --all / cookies flag, without touching the downloader
     rc = cli.main(["--local-only", "--all", "--cookies-from-browser", "chrome", "https://example.com/v"])
@@ -369,7 +369,7 @@ def test_download_backend_missing_only_affects_url_operations(tmp_path, monkeypa
 
 def test_imports_do_not_require_optional_dependencies(cli_env):
     code = ("import sys; sys.modules['yt_dlp'] = None; sys.modules['faster_whisper'] = None; "
-            "import yueying.cli, yueying.mcp_server, yueying.asr, yueying.download, yueying.vulkan.backend; "
+            "import kinolens.cli, kinolens.mcp_server, kinolens.asr, kinolens.download, kinolens.vulkan.backend; "
             "print('ok')")
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=cli_env, timeout=120)
     assert p.returncode == 0, p.stderr[-1000:]
@@ -385,9 +385,9 @@ async def test_mcp_local_only_mode(tmp_path, monkeypatch, NOAUDIO_MP4, out_root)
     shutil.copy2(NOAUDIO_MP4, inside)
     outside = tmp_path / "outside.mp4"
     shutil.copy2(NOAUDIO_MP4, outside)
-    monkeypatch.setenv("YUEYING_LOCAL_ONLY", "1")
-    monkeypatch.setenv("YUEYING_MANAGED_DIR", str(managed_dir))
-    monkeypatch.setenv("YUEYING_COOKIES_FROM_BROWSER", "chrome")
+    monkeypatch.setenv("KINOLENS_LOCAL_ONLY", "1")
+    monkeypatch.setenv("KINOLENS_MANAGED_DIR", str(managed_dir))
+    monkeypatch.setenv("KINOLENS_COOKIES_FROM_BROWSER", "chrome")
 
     cmd = S.build_command("C:/x.mp4", Path("C:/out/e"), mode="lean", cookies_from_browser="edge")
     assert "--local-only" in cmd and "--profile" in cmd and cmd[cmd.index("--profile") + 1] == "lean"
@@ -411,7 +411,7 @@ async def test_mcp_local_only_mode(tmp_path, monkeypatch, NOAUDIO_MP4, out_root)
 # --------------------------------------------------------------------------- T2 timeline cross-check
 def test_real_clip_frame_cross_check_support(TEST_MP4, tmp_path):
     """The same timestamps as the standard JSON must be extractable from a real video."""
-    from yueying import frames as fr
+    from kinolens import frames as fr
     zh_clip = REPO / "test-media" / "test_zh_small.mp4"
     for video in (TEST_MP4, zh_clip):
         for t in (12.34, 15.67):

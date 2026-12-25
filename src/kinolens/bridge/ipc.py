@@ -41,7 +41,7 @@ def identity():
 
 def address():
     import win32security as sec
-    return r"\\.\pipe\com.yueying.bridge." + sec.ConvertSidToStringSid(identity()) + (".chrome" if browser() == "Chrome" else "")
+    return r"\\.\pipe\com.kinolens.bridge." + sec.ConvertSidToStringSid(identity()) + (".chrome" if browser() == "Chrome" else "")
 
 
 def listen():

@@ -1,4 +1,4 @@
-"""命令行入口：yueying <视频文件或链接>... [--out 目录] ...；yueying mcp 启动 MCP 服务器。"""
+"""命令行入口：kinolens <视频文件或链接>... [--out 目录] ...；kinolens mcp 启动 MCP 服务器。"""
 import argparse
 import glob
 import json
@@ -13,7 +13,7 @@ from . import __version__, ffm, managed, subs, frames as fr, report
 from .download import is_url, download, list_entries
 
 # manifest keys that never appear in the --json stdout line (keeps it byte-identical to 0.1.x)
-_JSON_SKIP = frozenset({"segments", "schema", "yueying_version", "created_at", "options", "ui_lang", "out_dir",
+_JSON_SKIP = frozenset({"segments", "schema", "kinolens_version", "created_at", "options", "ui_lang", "out_dir",
                         "uploader", "notes", "has_audio"})
 # nested text_source keys that are new in 0.2.0 (manifest.json keeps them; the stdout line does not)
 _JSON_SKIP_TEXT_SOURCE = frozenset({"count", "requested_model", "engine"})
@@ -40,19 +40,19 @@ def find_sidecar_subs(video: str) -> list:
 
 
 def find_exe() -> str:
-    """找到 yueying 命令的绝对路径，写进技能文件，免得 Claude 的 shell 里 PATH 不一样找不到。"""
-    cand = os.path.join(os.path.dirname(sys.executable), "yueying.exe" if os.name == "nt" else "yueying")
-    return cand if os.path.exists(cand) else (shutil.which("yueying") or "yueying")
+    """找到 kinolens 命令的绝对路径，写进技能文件，免得 Claude 的 shell 里 PATH 不一样找不到。"""
+    cand = os.path.join(os.path.dirname(sys.executable), "kinolens.exe" if os.name == "nt" else "kinolens")
+    return cand if os.path.exists(cand) else (shutil.which("kinolens") or "kinolens")
 
 
 def install_skill() -> int:
-    """把 SKILL.md 装到 ~/.claude/skills/yueying/，Claude Code 需要看视频时就会自动用。"""
+    """把 SKILL.md 装到 ~/.claude/skills/kinolens/，Claude Code 需要看视频时就会自动用。"""
     from importlib import resources
-    text = resources.files("yueying").joinpath("skill/SKILL.md").read_text(encoding="utf-8")
+    text = resources.files("kinolens").joinpath("skill/SKILL.md").read_text(encoding="utf-8")
     exe = find_exe()
-    if exe != "yueying":
-        text = text.replace("入口为 `yueying`", f"入口为 `{exe}`", 1)
-    dst_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", "yueying")
+    if exe != "kinolens":
+        text = text.replace("入口为 `kinolens`", f"入口为 `{exe}`", 1)
+    dst_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", "kinolens")
     os.makedirs(dst_dir, exist_ok=True)
     dst = os.path.join(dst_dir, "SKILL.md")
     with open(dst, "w", encoding="utf-8") as f:
@@ -127,7 +127,7 @@ def process(inp: str, out_dir, base: str, a) -> dict:
             log(f"[1/4] 本地文件 {video}")
             meta["title"] = os.path.splitext(os.path.basename(video))[0]
             out_dir = out_dir or os.path.join(base, slug(meta["title"]))
-            sub_files = [] if os.getenv("YUEYING_BRIDGE_INPUT") == "1" else find_sidecar_subs(video)
+            sub_files = [] if os.getenv("KINOLENS_BRIDGE_INPUT") == "1" else find_sidecar_subs(video)
         out_dir = os.path.abspath(out_dir)
         os.makedirs(out_dir, exist_ok=True)
 
@@ -146,7 +146,7 @@ def process(inp: str, out_dir, base: str, a) -> dict:
             if not a.force_asr:
                 if not sub_files and info["subtitle_streams"]:
                     if profile == "lean":
-                        tmp_sub_dir = tempfile.mkdtemp(prefix="yueying-sub-")
+                        tmp_sub_dir = tempfile.mkdtemp(prefix="kinolens-sub-")
                         emb = os.path.join(tmp_sub_dir, "embedded.srt")
                     else:
                         emb = os.path.join(out_dir, "embedded.srt")
@@ -210,7 +210,7 @@ def process(inp: str, out_dir, base: str, a) -> dict:
 
 def write_index(base: str, results: list) -> str:
     """多个视频时在 base 下写一份 index.md，列出每个视频的报告位置。"""
-    lines = [f"# 阅影批量结果（{len(results)} 个视频）", ""]
+    lines = [f"# KinoLens（影镜）批量结果（{len(results)} 个视频）", ""]
     for r in results:
         if r.get("error"):
             lines.append(f"- ✗ {r['input']}：失败，{r['error']}")
@@ -231,12 +231,12 @@ def main(argv=None) -> int:
         from .bridge.preferences import main as config_main
         return config_main(args[1:])
     if args[:1] == ["mcp"]:
-        # `yueying mcp [--setup|--check|--version]` -> MCP server (stdio). Imported lazily: the server must
+        # `kinolens mcp [--setup|--check|--version]` -> MCP server (stdio). Imported lazily: the server must
         # not pull in the pipeline, and the pipeline must not pull in the server.
         try:
             from .mcp_server import main as _mcp_main
         except ImportError as e:
-            sys.stderr.write(f"yueying mcp: the MCP server module is not available ({e}).\n"
+            sys.stderr.write(f"kinolens mcp: the MCP server module is not available ({e}).\n"
                              f"Reinstall with: python -m pip install .\n")
             return 1
         return _mcp_main(args[1:])
@@ -247,11 +247,11 @@ def main(argv=None) -> int:
         except Exception:
             pass
 
-    ap = argparse.ArgumentParser(prog="yueying", description="阅影：把视频变成 AI 能读的文字稿和关键帧",
-                                 epilog="偏好设置用 yueying config --help。MCP 服务器：yueying mcp [--setup | --check]（给 Claude Desktop / Cursor / Claude Code 等用）")
+    ap = argparse.ArgumentParser(prog="kinolens", description="KinoLens（影镜）：把视频变成 AI 能读的文字稿和关键帧",
+                                 epilog="偏好设置用 kinolens config --help。MCP 服务器：kinolens mcp [--setup | --check]（给 Claude Desktop / Cursor / Claude Code 等用）")
     ap.add_argument("input", nargs="*", help="本地视频文件，或 B站 / YouTube / 抖音等视频链接，可以给多个")
-    ap.add_argument("--install-skill", action="store_true", help="把 Claude Code 技能装到 ~/.claude/skills/yueying，装一次即可")
-    ap.add_argument("--out", help="输出目录（默认 ./yueying_out/<视频名>；多个视频时是它们的父目录）")
+    ap.add_argument("--install-skill", action="store_true", help="把 Claude Code 技能装到 ~/.claude/skills/kinolens，装一次即可")
+    ap.add_argument("--out", help="输出目录（默认 ./kinolens_out/<视频名>；多个视频时是它们的父目录）")
     ap.add_argument("--all", action="store_true", help="链接是 B站 分 P / 合集 / 播放列表时，把里面的视频全部处理（默认只取第一个）")
     ap.add_argument("--lang", help="语音语言代码，如 zh / en / ja；默认自动检测")
     ap.add_argument("--model", default="auto",
@@ -261,7 +261,7 @@ def main(argv=None) -> int:
     ap.add_argument("--profile", default="lean", choices=["lean", "full"],
                     help="输出档位：lean（默认，只写 manifest.json，跳过场景扫描/批量抽帧/九宫格）或 full（完整报告与关键帧）")
     ap.add_argument("--local-only", action="store_true",
-                    help="受管本地文件入口：只接受本地文件（可用 YUEYING_MANAGED_DIR 限定目录），拒绝链接并忽略 cookie 参数")
+                    help="受管本地文件入口：只接受本地文件（可用 KINOLENS_MANAGED_DIR 限定目录），拒绝链接并忽略 cookie 参数")
     ap.add_argument("--interval", type=float, metavar="秒", help="大约每隔几秒抽一帧（默认按时长自动：1 分钟内 2 秒，3 分钟内 3 秒，10 分钟内 6 秒，30 分钟内 12 秒，更长 20 秒）")
     ap.add_argument("--frames", type=int, help="最多抽多少关键帧（默认按时长自动，上限 150）")
     ap.add_argument("--scene", type=float, default=0.3, help="场景切换灵敏度 0~1，越小越敏感（默认 0.3）")
@@ -273,12 +273,12 @@ def main(argv=None) -> int:
     ap.add_argument("--keep", action="store_true", help="保留下载的原视频（默认处理完删掉）")
     ap.add_argument("--ui-lang", default="zh", choices=["zh", "en"], help="report.md 和文字来源描述的语言：zh（默认）或 en")
     ap.add_argument("--json", action="store_true", help="最后额外打印一行 manifest JSON")
-    ap.add_argument("--version", action="version", version=f"yueying {__version__}")
+    ap.add_argument("--version", action="version", version=f"kinolens {__version__}")
     a = ap.parse_args(args)
     if a.install_skill:
         return install_skill()
     if not a.input:
-        ap.error("请给出视频文件路径或链接，例如：yueying 视频.mp4")
+        ap.error("请给出视频文件路径或链接，例如：kinolens 视频.mp4")
     if a.local_only:
         # Managed-local entry: ignore cookies (arg + env), reject URLs, never call the downloader.
         a.cookies_from_browser = None
@@ -286,7 +286,7 @@ def main(argv=None) -> int:
             try:
                 managed.validate_managed_local(inp)
             except Exception as e:
-                sys.stderr.write(f"yueying: {e}\n")
+                sys.stderr.write(f"kinolens: {e}\n")
                 return 2
 
     inputs = []
@@ -301,7 +301,7 @@ def main(argv=None) -> int:
 
     multi = len(inputs) > 1
     base = a.out if (multi or not a.out) else os.path.dirname(os.path.abspath(a.out))
-    base = base or "yueying_out"
+    base = base or "kinolens_out"
     results = []
     for i, inp in enumerate(inputs, 1):
         if multi:

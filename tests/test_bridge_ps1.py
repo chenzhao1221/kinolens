@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from yueying.bridge import tools
+from kinolens.bridge import tools
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "Bridge.ps1"
-EDGE_KEY = r"HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge"
-CHROME_KEY = r"HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.yueying.bridge"
+EDGE_KEY = r"HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.kinolens.bridge"
+CHROME_KEY = r"HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.kinolens.bridge"
 
 
 def _powershell():
@@ -37,7 +37,7 @@ def test_browser_parameter_defaults_to_edge_and_maps_both_registries():
     assert "'edge://extensions'" in text
     assert "'chrome://extensions'" in text
     assert '$missing += "$Browser handshake"' in text
-    assert '$env:YUEYING_BRIDGE_BROWSER = $Browser' in text
+    assert '$env:KINOLENS_BRIDGE_BROWSER = $Browser' in text
 
 
 def test_uninstall_is_scoped_to_selected_browser_and_preserves_other_registration():
@@ -100,7 +100,7 @@ def test_both_installers_detect_defaults_without_registry(tmp_path):
     script.write_text(content, encoding="utf-8-sig")
     env = dict(os.environ, USERPROFILE=str(tmp_path), LOCALAPPDATA=str(tmp_path),
                VIRTUAL_ENV=sys.prefix, PYTHONUTF8="1")
-    root = tmp_path / ".yueying-bridge"
+    root = tmp_path / ".kinolens-bridge"
     key = json.loads((REPO / "extension/manifest.json").read_text(encoding="utf8"))["key"]
     digest = hashlib.sha256(base64.b64decode(key)).hexdigest()[:32]
     expected = "".join(chr(97 + int(c, 16)) for c in digest)
@@ -116,13 +116,13 @@ def test_both_installers_detect_defaults_without_registry(tmp_path):
             subprocess.run([_powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                             "-File", str(script), action, "-Browser", browser], check=True, env=env,
                            cwd=tmp_path, timeout=30)
-    for path, browser, exe in ((root, "Edge", "yueying-host.exe"),
-                               (root / "chrome", "Chrome", "yueying-host-chrome.exe")):
+    for path, browser, exe in ((root, "Edge", "kinolens-host.exe"),
+                               (root / "chrome", "Chrome", "kinolens-host-chrome.exe")):
         config = json.loads((path / "config.json").read_text(encoding="utf8"))
         assert config["extension"] == expected
         assert Path(config["downloads"]) == tmp_path / ("下载 " + browser)
         assert Path(config["workspace"]) == path / "cache"
-        host = json.loads((path / "com.yueying.bridge.json").read_text(encoding="utf8"))
+        host = json.loads((path / "com.kinolens.bridge.json").read_text(encoding="utf8"))
         assert Path(host["path"]).name == exe
         assert host["allowed_origins"] == [f"chrome-extension://{expected}/"]
 
@@ -147,9 +147,9 @@ def _asr_check_code():
 )
 def test_asr_readiness_accepts_vulkan_or_faster_whisper(tmp_path, vulkan_ready, faster_whisper_installed, expected_exit):
     stub = tmp_path / "stub"
-    pkg = stub / "yueying" / "vulkan"
+    pkg = stub / "kinolens" / "vulkan"
     pkg.mkdir(parents=True)
-    (stub / "yueying" / "__init__.py").write_text("", encoding="utf-8")
+    (stub / "kinolens" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "backend.py").write_text(
         "import os\n"
@@ -159,7 +159,7 @@ def test_asr_readiness_accepts_vulkan_or_faster_whisper(tmp_path, vulkan_ready, 
     )
     if faster_whisper_installed:
         (stub / "faster_whisper.py").write_text("", encoding="utf-8")
-    env = dict(os.environ, YUEYING_DEVICE="auto", PYTHONPATH=str(stub), STUB_VULKAN_READY=vulkan_ready)
+    env = dict(os.environ, KINOLENS_DEVICE="auto", PYTHONPATH=str(stub), STUB_VULKAN_READY=vulkan_ready)
     p = subprocess.run(
         # -S isolates from site-packages so only the stub faster_whisper (if any) is visible.
         [sys.executable, "-S", "-c", _asr_check_code()],
@@ -194,10 +194,10 @@ def test_serve_check_prints_selected_browser_handshake(monkeypatch, capsys):
     monkeypatch.setattr(tools, "Config", types.SimpleNamespace(load=lambda: types.SimpleNamespace(extension="a" * 32)))
     monkeypatch.setattr(tools, "Link", FakeLink)
 
-    monkeypatch.delenv("YUEYING_BRIDGE_BROWSER", raising=False)
+    monkeypatch.delenv("KINOLENS_BRIDGE_BROWSER", raising=False)
     assert tools.serve(check=True) == 0
     assert "Edge PING/PONG OK" in capsys.readouterr().err
 
-    monkeypatch.setenv("YUEYING_BRIDGE_BROWSER", "Chrome")
+    monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", "Chrome")
     assert tools.serve(check=True) == 0
     assert "Chrome PING/PONG OK" in capsys.readouterr().err

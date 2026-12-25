@@ -1,8 +1,8 @@
-# 阅影浏览器模式 · 开发与架构文档
+# KinoLens（影镜）浏览器模式 · 开发与架构文档
 
-本文面向**后续继续修改代码**的开发者，说明仓库结构、端到端数据流、已经踩过的边界约束、本地调试方法和回归 / 真机验收清单。安装、部署和使用见 [使用与部署手册](browser-bridge.md)；真机数据与根因记录见 [03 真机适配与验收报告](03-handoff.md)。
+本文面向**后续继续修改代码**的开发者，说明仓库结构、端到端数据流、已经踩过的边界约束、本地调试方法和回归 / 真机验收清单。安装、部署和使用见 [使用与部署手册](browser-bridge.md)；数据和权限说明见 [隐私说明](privacy.md)。
 
-> 对应本地分支 `feat/agent-video-browser`，真机验收基线 `90eb4ca`，报告提交 `8fc6132`。后续修改见 [04 媒体生命周期](04-media-lifecycle.md)。两个原有 remote 都指向上游，**不要 push**。行号以 `8fc6132` 为准，后续改动后以函数名为准。
+> 本仓库为 KinoLens（影镜）本地源码，只在本地分支提交，**不要 push**。文档中的行号会随重构变化，请以函数名和模块职责为准。
 
 ## 目录
 
@@ -17,24 +17,24 @@
 ## 1. 仓库目录与模块职责
 
 ```text
-src/yueying/
+src/kinolens/
   mcp_server.py          原 MCP 服务；main() 中 --browser 转入 bridge.tools.serve()
-  managed.py             受管本地文件入口（yueying-local），浏览器模式索引子进程使用
-  ffm.py                 FFmpeg 查找；YUEYING_BRIDGE_INPUT=1 时给 -i 加 -protocol_whitelist file
+  managed.py             受管本地文件入口（kinolens-local），浏览器模式索引子进程使用
+  ffm.py                 FFmpeg 查找；KINOLENS_BRIDGE_INPUT=1 时给 -i 加 -protocol_whitelist file
   frames.py / report.py  抽帧与 manifest 读取（桥接复用）
   vulkan/                Vulkan whisper.cpp 后端、路径与模型
   bridge/
     __init__.py          标记可选的 Windows 浏览器 桥接包，独立模式不导入浏览器相关模块
     policy.py            Config 读取与校验、错误码表 MESSAGES、page() 地址规范化
-    preferences.py       yueying config，本地设置、首次提示和重装合并
+    preferences.py       kinolens config，本地设置、首次提示和重装合并
     ipc.py               Windows 命名管道：当前用户 DACL、长度前缀 JSON、Link 收发与按任务分发
-    native_host.py       yueying-host：浏览器 stdio 与命名管道之间的转发，只放行固定消息类型
+    native_host.py       kinolens-host：浏览器 stdio 与命名管道之间的转发，只放行固定消息类型
     jobs.py              Manager：队列、状态机、去重与缓存、接管、索引、取消、清理、DIAG 落盘
     media.py             文件安全检查、take() 接管、Chunks 分块接收、PyAV / FFmpeg 校验与无损封装
     tools.py             五个默认工具及可选导出、参数校验、错误包装、serve()
-src/yueying/bridge 之外的原有模块保持上游结构。
+src/kinolens/bridge 之外的原有模块保持上游结构。
 
-extension/                 MV3 胶水扩展「阅影 · 视频研究助手（实验）」
+extension/                 MV3 胶水扩展「KinoLens（影镜）· Agent 视频桥」
   manifest.json          权限与 host_permissions
   sniffer.mjs            任务内响应识别、大小提示与去重
   worker.mjs             service worker：Native 连接、开页、DNR、嗅探、下载、清理、webRequest 观测
@@ -55,9 +55,7 @@ tests/
 docs/
   browser-bridge.md      使用与部署手册
   development.md         本文
-  04-media-lifecycle.md  媒体与分析结果的期限、恢复和测试
-  03-handoff.md          真机适配与验收报告
-  02-handoff.md          早期隔离 Edge 阶段交接
+  privacy.md             隐私与数据去向说明
 ```
 
 ## 2. 端到端架构与数据流
@@ -67,7 +65,7 @@ flowchart LR
   A[MCP 客户端] -- stdio --> B[mcp_server --browser]
   B --> C[bridge.tools 默认五个工具]
   C --> D[jobs.Manager 队列与状态机]
-  D -- 命名管道 当前用户 DACL --> E[yueying-host native_host]
+  D -- 命名管道 当前用户 DACL --> E[kinolens-host native_host]
   E -- Native Messaging stdio --> F[extension/worker.mjs]
   F -- 后台静音标签页 --> G[目标视频页面]
   G -. 只读 webRequest 观测 .-> F
@@ -80,7 +78,7 @@ flowchart LR
   L --> M[media.verify PyAV + 三点解码 + 无损封装]
   D -- CHUNK --> N[media.Chunks 写 stream.ts / stream.mp4]
   N --> M
-  M --> O[jobs.index 阅影自动选择设备转写与索引]
+  M --> O[jobs.index KinoLens（影镜）自动选择设备转写与索引]
   O --> P[get_transcript / get_frames]
 ```
 
@@ -88,21 +86,21 @@ flowchart LR
 
 1. **提交**：`watch_video(url, refresh_media=False)` → `Manager.watch()` 调用 `policy.page()` 规范化地址并计算缓存 key，去重后入队，返回 `{job_id, state}`。
 2. **下发**：工作线程 `Manager._worker()` 把状态置为 `OPENING_TAB`，`acquire()` 通过 `Link.send()` 发送 `START`（含 `url`、`limit`、`chunk`）。
-3. **转发**：`yueying-host` 或 `yueying-host-chrome` 在管道与浏览器 Native Messaging 之间转发长度前缀 JSON，只放行 `PROGRESS`、`DIAG`、`FILE_READY`、`CHUNK`、`END`、`CANCELED`、`ERROR`、`PONG`、`PING`。
+3. **转发**：`kinolens-host` 或 `kinolens-host-chrome` 在管道与浏览器 Native Messaging 之间转发长度前缀 JSON，只放行 `PROGRESS`、`DIAG`、`FILE_READY`、`CHUNK`、`END`、`CANCELED`、`ERROR`、`PONG`、`PING`。
 4. **开页**：`worker.mjs` 的 `open()` 创建 `active:false` 的 `about:blank` 标签页并静音，安装会话级 DNR 规则 7101（阻止该标签页主框架导航）和 7102（只允许目标站点的页面地址），再导航到目标地址，上报 `SNIFFING`。
 5. **嗅探**：`sniff()` 读取本任务的 `webRequest` 观测，在页面 MAIN world 执行 `inspectPlayer()`，交给 `choose()` 生成下载计划：`direct`（抖音单文件）、`separate`（B 站音视频双轨）、`segmented`（HLS）。
 6. **取回**：
    - `direct` / `separate`：`download()` 安装临时 Referer 规则 7103，离屏文档 `offscreen.mjs` 读取完整资源生成 Blob，再用 `downloads.download` 静默保存到 `<下载目录>\agent-video-bridge\<job_id>\`，最后发送 `FILE_READY`。
    - `segmented`：`hls.mjs` 的 `stream()` 逐片读取，按 `chunk` 大小发送 base64 `CHUNK`，每块等待 `ACK`，结束后发送 `END`。
 7. **接管与校验**：`acquire()` 核对返回的 key（B 站还核对 cid 与两条轨），`media.take()` 把文件移入工作区，`media.Chunks` 把分块写成 `stream.ts` 或 `stream.mp4`。状态进入 `VERIFYING`，`media.verify()` 做签名、PyAV、音画对齐、时长比对和三点解码；双轨或 HLS 用 `-c copy` 无损封装为 `source.mp4`。
-8. **索引**：状态进入 `INDEXING`，`Manager.index()` 以 `--local-only` 启动阅影索引子进程（自动选择转写设备），校验 `index/manifest.json`，写入 `ready.json`，状态变为 `READY`。
+8. **索引**：状态进入 `INDEXING`，`Manager.index()` 以 `--local-only` 启动 KinoLens（影镜）索引子进程（自动选择转写设备），校验 `index/manifest.json`，写入 `ready.json`，状态变为 `READY`。
 9. **读取**：`READY` 只要求索引有效。`get_transcript` 读取 manifest，`get_frames` 优先查任务内的帧缓存，未命中才检查原片。原片不可用时返回 `MEDIA_EXPIRED`，不会触发获取。
 
 ## 3. 消息协议与状态
 
 ### 3.1 管道与消息格式
 
-- 管道名：`\\.\pipe\com.yueying.bridge.<当前用户 SID>`（Chrome 在 SID 后追加 `.chrome`，见 `ipc.address()`）。DACL 只允许当前用户，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 与 `FILE_FLAG_FIRST_PIPE_INSTANCE`；已被占用时抛出 `BRIDGE_BUSY`。
+- 管道名：`\\.\pipe\com.kinolens.bridge.<当前用户 SID>`（Chrome 在 SID 后追加 `.chrome`，见 `ipc.address()`）。DACL 只允许当前用户，创建时带 `PIPE_REJECT_REMOTE_CLIENTS` 与 `FILE_FLAG_FIRST_PIPE_INSTANCE`；已被占用时抛出 `BRIDGE_BUSY`。
 - 帧格式：4 字节小端长度 + UTF-8 JSON，单条上限 `MAX_MESSAGE = 900_000` 字节，且必须 `v == 1`。
 - 握手：宿主连上后发送 `HELLO`（带扩展 ID），MCP 侧回 `PING`，宿主回 `PONG`，之后 `Link.online` 置位。`--browser --check` 最多等待 12 秒。
 - 消息按 `(job_id, attempt)` 分发到当前任务的队列（容量 8）；旧 attempt 的迟到消息不会进入当前任务。对重复送达的 `FILE_READY` / `END`，`Link` 会重发 `ACCEPTED`。
@@ -155,7 +153,7 @@ flowchart LR
 
 ### 4.3 内置媒体观测
 
-- worker 注册只读 webRequest.onResponseStarted。sniffer.mjs 仅接收任务标签页的 HTTPS 2xx 候选，按 URL 去重，上限 200 条。响应头、文件名、请求类型和 CDN 判断详见 [内置嗅探说明](06-embedded-sniffer.md)。候选只留在任务内存，归属仍由 choose() 校验。
+- worker 注册只读 webRequest.onResponseStarted。sniffer.mjs 仅接收任务标签页的 HTTPS 2xx 候选，按 URL 去重，上限 200 条。响应头只取 Content-Type、Content-Disposition、Content-Length、Content-Range；文件名只用于类型推断，不用于落盘。候选只留在任务内存，归属仍由 choose() 校验。
 - `manifest.json` 为此声明了 `webRequest` 权限，并把 `https://*.zjcdn.com/*`、`https://*.douyincdn.com/*` 加入 `host_permissions` 以便观测。注意 `select.mjs` 的 `mediaURL()` 下载白名单中，抖音只允许 `douyinvod.com`、`douyin.com`、`bytecdn.cn`；观测到的其他域名不会被选为下载地址。
 
 ### 4.4 B 站同 BV 多 P、备用镜与单轨配对
@@ -186,7 +184,7 @@ flowchart LR
 - 扩展 `cleanup()` 移除 DNR 规则、关闭离屏文档、取消进行中的下载；未被 `ACCEPTED` 的已完成下载会删除文件；仍由扩展持有的任务页会被关闭。
 - 失败或取消后，`_worker()` 调用 `clean()` 删除任务目录中的已知产物：`media.NAMES` 及其 `.part`、`stream.ts`、`stream.mp4`、`source.part.mp4`、`source.mp4`、`ready.json`、`ready.tmp`，以及 `index/manifest.json`、`index/.job`、`index/.job.tmp`、`index/audio.wav`、`index/audio.wav.json`、`index/audio.wav.txt`、`index/audio.wav.srt`。`audio.wav` 系列是修复「Vulkan 转写中取消遗留 `audio.wav`」时补上的。
 - 索引阶段取消会终止索引子进程（`child.kill("canceled")`）。真机实测：下载中取消 0.41 秒进入 `CANCELED`，转写中取消 0.60 秒终止 `whisper-cli.exe`，无孤儿进程。
-- `clean()` 只处理带 `.yueying` 标记且目录名为 UUID v4 的目录，并逐个检查路径不是链接或重解析点。
+- `clean()` 只处理带 `.kinolens` 标记且目录名为 UUID v4 的目录，并逐个检查路径不是链接或重解析点。
 
 #### 原片和结果分开计时
 
@@ -198,7 +196,7 @@ flowchart LR
 
 #### 对话偏好和可选导出
 
-`cli.main()` 将 `config` 命令交给 `bridge.preferences`。安装、重装和偏好修改复用 Config 校验，使用同目录临时文件原子替换。普通模式可先保存偏好，启动浏览器桥接仍要求安装字段。Skill 读取策略并负责询问，宿主决定原生视频能力。权限边界和模拟对话见 [05 首次配置与权限](05-skill-preferences.md)。
+`cli.main()` 将 `config` 命令交给 `bridge.preferences`。安装、重装和偏好修改复用 Config 校验，使用同目录临时文件原子替换。普通模式可先保存偏好，启动浏览器桥接仍要求安装字段。Skill 读取策略并负责询问，宿主决定原生视频能力。权限边界和首次配置流程见 [使用与部署手册](browser-bridge.md) 与 [Skill](../src/kinolens/skill/SKILL.md)。
 
 `browser_tools()` 按启动配置注册可选的 `export_media`。每次调用重新核对配置、明确确认、任务归属与原片期限，使用现有 `read()` 保护复制过程。导出目标必须是工作区外的已有本地目录，独占创建文件。导出不更新原片截止时间。
 
@@ -220,15 +218,15 @@ flowchart LR
 
 ### 5.1 改 Python 代码
 
-1. 修改 `src/yueying/bridge/` 或 `mcp_server.py`。因为是 `pip install -e` 安装，重启浏览器模式 MCP 即生效。
+1. 修改 `src/kinolens/bridge/` 或 `mcp_server.py`。因为是 `pip install -e` 安装，重启浏览器模式 MCP 即生效。
 2. 运行 Python 回归（见第 6 节）。
 3. 如需真机验证，先确认同一浏览器没有其他实例占用管道，再运行 `Bridge.ps1 Check`（Chrome 加 `-Browser Chrome`，检查 Chrome 注册项并输出 `Chrome handshake` / `Chrome PING/PONG OK`）。
 
 ### 5.2 改扩展代码
 
 1. 修改仓库 `extension/` 下的文件。
-2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。浏览器加载的是这个副本，不是仓库目录（Chrome 同样加载该副本，使用 `-Browser Chrome` 时提示 `chrome://extensions`）。
-3. 在 `edge://extensions`（Chrome 为 `chrome://extensions`）点击「阅影 · 视频研究助手（实验）」的**刷新**。
+2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.kinolens-bridge\extension`。浏览器加载的是这个副本，不是仓库目录（Chrome 同样加载该副本，使用 `-Browser Chrome` 时提示 `chrome://extensions`）。
+3. 在 `edge://extensions`（Chrome 为 `chrome://extensions`）点击「KinoLens（影镜）· Agent 视频桥」的**刷新**。
 4. 运行 `node --test tests/sniffer.test.mjs tests/extension.test.mjs`，再做真机验证。
 
 如果直接编辑副本目录，记得把改动同步回仓库，否则下次 `Prepare` 会覆盖副本。
@@ -237,8 +235,8 @@ flowchart LR
 
 | 文件 | 来源 | 用途 |
 |---|---|---|
-| `%USERPROFILE%\.yueying-bridge\logs\bridge-diag.jsonl` | `jobs._write_diag()` 在收到扩展 `DIAG` 时自动追加 | 每行一条 `{ts, job_id, key, diag}`。嗅探超时时 `diag` 含 `tabStatus`、`obsCount`、`obsSummary`、`allHosts`、`lastErr`、`dom`；其他失败阶段含 `stage`、`errCode`、`rawErr` |
-| `%USERPROFILE%\.yueying-bridge\logs\real-site-diag.log` | 真机适配期间人工整理的记录 | 保存历史站点排查笔记，代码不会写入它 |
+| `%USERPROFILE%\.kinolens-bridge\logs\bridge-diag.jsonl` | `jobs._write_diag()` 在收到扩展 `DIAG` 时自动追加 | 每行一条 `{ts, job_id, key, diag}`。嗅探超时时 `diag` 含 `tabStatus`、`obsCount`、`obsSummary`、`allHosts`、`lastErr`、`dom`；其他失败阶段含 `stage`、`errCode`、`rawErr` |
+| `%USERPROFILE%\.kinolens-bridge\logs\real-site-diag.log` | 真机适配期间人工整理的记录 | 保存历史站点排查笔记，代码不会写入它 |
 
 没有开关控制 `bridge-diag.jsonl`，只要扩展发送 `DIAG` 就会写入。排查顺序建议：先看 MCP 返回的错误码，再按 `job_id` 在 `bridge-diag.jsonl` 中找对应记录，结合 `dom.videos` 的 `rs`（readyState）、`srcKind`、`vis`、`visState` 判断是播放器未就绪、选错候选还是下载失败。日志位于仓库外，不要提交到 git；分享前仍应确认其中没有敏感内容。
 
@@ -269,9 +267,9 @@ node --test tests/sniffer.test.mjs tests/extension.test.mjs
 .\scripts\Bridge.ps1 Check -Browser Chrome   # 仅只读检查 Chrome 注册项与握手，不执行 Install/Uninstall
 ~~~
 
-本轮生命周期回归与集成测试命令、环境和跳过项见 [04 媒体生命周期](04-media-lifecycle.md)。使用临时工作区和可控时钟，无需操作日常 Edge 或真实缓存。
+回归测试使用临时工作区和可控时钟，无需操作日常 Edge 或真实缓存。
 
-桥接集成测试可设置 `YUEYING_BRIDGE_TEST_ASR=1`。默认使用可用的本地模型，也可以指定设备和模型。历史测试环境见交接文档。
+桥接集成测试可设置 `KINOLENS_BRIDGE_TEST_ASR=1`。默认使用可用的本地模型，也可以指定设备和模型。历史测试环境见交接文档。
 
 ### 6.2 真机验收清单
 
@@ -289,12 +287,12 @@ node --test tests/sniffer.test.mjs tests/extension.test.mjs
 - [ ] `git diff` 与待提交文件中没有 Cookie、Authorization、完整签名地址或私密视频。
 - [ ] 只在本地分支提交，不 push。
 
-已通过的真机结果与耗时见 `03-handoff.md` 第 3、4、7、8 节。
+历史真机结果只代表当时版本；每次修改扩展或桥接逻辑后需按上表重新验收。
 
 ## 7. 开发底线
 
 - Cookie 与签名媒体直链绝不出浏览器，`storage.local` 也不持久化完整签名地址。
 - 未实测验证的路径不宣称支持。
-- 不向阅影上游推送。
+- 只做本地提交，不向任何远端推送代码、Cookie 或私有素材。
 - 不在仓库提交账号、Cookie、完整请求头或私密视频。
 - 无法唯一确认作品或轨道时宁可失败，不做猜测。

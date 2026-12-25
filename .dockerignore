@@ -8,6 +8,6 @@ tests
 test-media
 *.egg-info
 __pycache__
-yueying_out
+kinolens_out
 *.mp4
 *.wav

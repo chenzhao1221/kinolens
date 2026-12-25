@@ -1,6 +1,6 @@
 """whisper.cpp (Vulkan) transcription backend.
 
-Contract matches ``yueying.asr.transcribe(wav, model_name, device, language, duration, log)``:
+Contract matches ``kinolens.asr.transcribe(wav, model_name, device, language, duration, log)``:
 returns ``(segments, info)`` where segments are ``[{start, end, text}]`` in seconds
 and ``info`` carries language/model/device/compute_type/requested_model.
 """
@@ -76,7 +76,7 @@ def _parse(js: dict) -> tuple[list[dict], str, float]:
 
 
 def _threads() -> int:
-    for name in ("YUEYING_VULKAN_THREADS", "YUYING_VK_THREADS", "WHISPER_VK_THREADS"):
+    for name in ("KINOLENS_VULKAN_THREADS", "YUYING_VK_THREADS", "WHISPER_VK_THREADS"):
         raw = (os.environ.get(name) or "").strip()
         if raw.isdigit() and int(raw) > 0:
             return int(raw)
@@ -106,7 +106,7 @@ def _remember_device(stderr: str) -> None:
 
 
 def _resolve_model(model_name: str, log=print) -> tuple[str, Path]:
-    """Resolve a yueying model name to a local ggml file (downloads if needed)."""
+    """Resolve a kinolens model name to a local ggml file (downloads if needed)."""
     key = download.canonical_name(model_name)
     if key == "auto":
         for cand in download.AUTO_PREFERENCE:
@@ -142,10 +142,10 @@ def _run_cli(wav: str, model: Path, language: str, threads: int, log) -> dict:
     if not paths.cli_ready():
         raise VulkanNotReady(
             f"找不到 whisper-cli：{paths.cli_path()}。\n"
-            "  请把 whisper-cli.exe 及配套 DLL 放进该目录，或设置 YUEYING_VULKAN_BIN / "
-            "YUEYING_VULKAN_HOME 指向已有安装；也可运行 python -m yueying.vulkan.backend --install-bin"
+            "  请把 whisper-cli.exe 及配套 DLL 放进该目录，或设置 KINOLENS_VULKAN_BIN / "
+            "KINOLENS_VULKAN_HOME 指向已有安装；也可运行 python -m kinolens.vulkan.backend --install-bin"
         )
-    with tempfile.TemporaryDirectory(prefix="yueyingvk-") as td:
+    with tempfile.TemporaryDirectory(prefix="kinolens-vk-") as td:
         prefix = Path(td) / "out"
         cmd = [
             str(paths.cli_path()),
@@ -159,7 +159,7 @@ def _run_cli(wav: str, model: Path, language: str, threads: int, log) -> dict:
         hint = PROMPT.get((language or "").split("-")[0].lower())
         if hint:
             cmd += ["--prompt", hint]
-        beam = (os.environ.get("YUEYING_VULKAN_BEAM") or os.environ.get("YUYING_VK_BEAM") or "").strip()
+        beam = (os.environ.get("KINOLENS_VULKAN_BEAM") or os.environ.get("YUYING_VK_BEAM") or "").strip()
         if beam.isdigit() and int(beam) > 0:
             cmd += ["-bs", beam]
 

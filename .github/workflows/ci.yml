@@ -34,7 +34,7 @@ jobs:
       - name: Verify default backends
         run: python -c "import av, faster_whisper, yt_dlp"
       - name: Server starts
-        run: yueying-mcp --check
+        run: kinolens-mcp --check
       - name: Tests (no ASR, no network)
         run: pytest -q -m "not asr and not net"
 
@@ -47,9 +47,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Build image
-        run: docker build -t yueying:ci .
+        run: docker build -t kinolens:ci .
       - name: Check image backends
-        run: docker run --rm --entrypoint python yueying:ci -c "import av, faster_whisper, yt_dlp"
+        run: docker run --rm --entrypoint python kinolens:ci -c "import av, faster_whisper, yt_dlp"
       - name: Install client
         run: pip install "mcp>=2.2,<3"
       - name: Introspect over stdio
@@ -84,6 +84,6 @@ jobs:
           pip install build
           python -m build
           pip install dist/*.whl
-          python -c "from yueying.bridge.setup import script_path; p = script_path(); assert p.is_file() and (p.parent.parent / 'extension' / 'adapters' / 'select.mjs').is_file()"
+          python -c "from kinolens.bridge.setup import script_path; p = script_path(); assert p.is_file() and (p.parent.parent / 'extension' / 'adapters' / 'select.mjs').is_file()"
       - name: Real run (CLI + MCP, tiny model on CPU)
         run: python .github/scripts/e2e_check.py

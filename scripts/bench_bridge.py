@@ -8,12 +8,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from yueying.bridge import ipc, media
+from kinolens.bridge import ipc, media
 
 EXT = "a" * 32
 CODE = """
 import sys,msvcrt,os
-from yueying.bridge import ipc, native_host
+from kinolens.bridge import ipc, native_host
 ipc.address = lambda: sys.argv[1]
 for s in (sys.stdin, sys.stdout): msvcrt.setmode(s.fileno(),os.O_BINARY)
 native_host.relay("a"*32,sys.stdin.buffer,sys.stdout.buffer)

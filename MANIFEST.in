@@ -2,7 +2,7 @@
 graft tests
 recursive-include extension *.mjs *.html *.json
 include scripts/Bridge.ps1 Dockerfile .dockerignore install.cmd .claude-plugin/plugin.json .mcp.json
-include docs/browser-bridge.md docs/development.md docs/privacy.md docs/0*.md
+include docs/browser-bridge.md docs/development.md docs/privacy.md
 include test-media/test.mp4 test-media/test_zh_small.mp4
 recursive-include test-media/out_zh *.json *.jpg *.txt *.srt *.md
 recursive-include test-media/out_demo *.json *.jpg *.txt *.srt *.md

@@ -9,7 +9,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 
 async def main():
-    params = StdioServerParameters(command=sys.executable, args=["-m", "yueying.mcp_server", "--browser"],
+    params = StdioServerParameters(command=sys.executable, args=["-m", "kinolens.mcp_server", "--browser"],
                                    env=dict(os.environ))
     async with stdio_client(params) as (r, w), ClientSession(r, w, read_timeout_seconds=60) as s:
         await s.initialize()

@@ -10,19 +10,19 @@ param(
   [ValidateSet('Edge','Chrome')][string]$Browser = 'Edge'
 )
 $ErrorActionPreference = 'Stop'
-if ($env:OS -ne 'Windows_NT') { throw 'The Edge/Chrome bridge requires Windows. Use yueying mcp for files or URLs.' }
-$root = "$env:USERPROFILE\.yueying-bridge"
+if ($env:OS -ne 'Windows_NT') { throw 'The Edge/Chrome bridge requires Windows. Use kinolens mcp for files or URLs.' }
+$root = "$env:USERPROFILE\.kinolens-bridge"
 $stage = "$root\extension"
-$legacyManifest = "$root\com.yueying.bridge.json"
-$hostName = 'yueying-host.exe'
+$legacyManifest = "$root\com.kinolens.bridge.json"
+$hostName = 'kinolens-host.exe'
 if ($Browser -eq 'Chrome') {
   $root = "$root\chrome"
-  $hostName = 'yueying-host-chrome.exe'
+  $hostName = 'kinolens-host-chrome.exe'
 }
 $config = "$root\config.json"
-$manifest = "$root\com.yueying.bridge.json"
-$edgeKey = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge'
-$chromeKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.yueying.bridge'
+$manifest = "$root\com.kinolens.bridge.json"
+$edgeKey = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.kinolens.bridge'
+$chromeKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.kinolens.bridge'
 if ($Browser -eq 'Chrome') {
   $key = $chromeKey
   $otherKey = $edgeKey
@@ -43,15 +43,15 @@ function Find-BridgePython {
   $candidates = @()
   if ($env:VIRTUAL_ENV) { $candidates += "$env:VIRTUAL_ENV\Scripts\python.exe" }
   $candidates += @("$PSScriptRoot\..\.venv\Scripts\python.exe",
-                   "$env:LOCALAPPDATA\yueying\venv\Scripts\python.exe",
+                   "$env:LOCALAPPDATA\kinolens\venv\Scripts\python.exe",
                    "$PSScriptRoot\..\.venv-lean\Scripts\python.exe")
-  $cmd = Get-Command yueying-mcp.exe -CommandType Application -ErrorAction SilentlyContinue
+  $cmd = Get-Command kinolens-mcp.exe -CommandType Application -ErrorAction SilentlyContinue
   if ($cmd) { $candidates += (Join-Path (Split-Path $cmd.Source) 'python.exe') }
   foreach ($candidate in $candidates) {
     if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and
         (Test-Path -LiteralPath (Join-Path (Split-Path $candidate) $hostName) -PathType Leaf)) { return $candidate }
   }
-  throw 'Install Yueying first (install.cmd or python -m pip install .), or supply -Python.'
+  throw 'Install KinoLens first (install.cmd or python -m pip install .), or supply -Python.'
 }
 function Get-BridgeExtensionId {
   $file = Join-Path $stage 'manifest.json'
@@ -97,9 +97,9 @@ if ($Action -in @('Install','Check')) {
   if (!$Python) { $Python = Find-BridgePython }
   $Python = (Resolve-Path -LiteralPath $Python).Path
 }
-$savedBrowser = $env:YUEYING_BRIDGE_BROWSER
+$savedBrowser = $env:KINOLENS_BRIDGE_BROWSER
 try {
-  $env:YUEYING_BRIDGE_BROWSER = $Browser
+  $env:KINOLENS_BRIDGE_BROWSER = $Browser
   if ($Action -eq 'Install') {
     if (!$ExtensionId) { $ExtensionId = Get-BridgeExtensionId }
     if (!$Downloads) { $Downloads = Find-BridgeDownloads }
@@ -119,9 +119,9 @@ try {
     Write-Host "$Browser downloads: $Downloads | extension: $ExtensionId"
     $options = @('--downloads', (Resolve-Path -LiteralPath $Downloads).Path, '--extension', $ExtensionId)
     if ($PSBoundParameters.ContainsKey('Workspace')) { $options += @('--workspace', $Workspace) }
-    & $Python -m yueying config install @options
+    & $Python -m kinolens config install @options
     if ($LASTEXITCODE) { throw 'Invalid bridge configuration. Existing settings were not overwritten.' }
-    Write-BridgeJson $manifest @{name='com.yueying.bridge'; description="Yueying $Browser bridge"; type='stdio';
+    Write-BridgeJson $manifest @{name='com.kinolens.bridge'; description="KinoLens $Browser bridge"; type='stdio';
       path=$exe; allowed_origins=@("chrome-extension://$ExtensionId/")}
     New-Item -Path $key -Force | Out-Null
     Set-Item -LiteralPath $key -Value $manifest
@@ -155,21 +155,21 @@ try {
     }
   }
   if (!(Test-Path -LiteralPath "$stage\sniffer.mjs" -PathType Leaf)) { $missing += 'updated extension (run Prepare)' }
-  & $Python -c "from yueying import ffm; import av, subprocess; subprocess.run([ffm.ffmpeg_exe(),'-version'],stdout=subprocess.DEVNULL,check=True)"
+  & $Python -c "from kinolens import ffm; import av, subprocess; subprocess.run([ffm.ffmpeg_exe(),'-version'],stdout=subprocess.DEVNULL,check=True)"
   if ($LASTEXITCODE) { $missing += 'FFmpeg / PyAV' }
-  & $Python -c "import importlib.util,os,sys; from yueying.vulkan.backend import is_ready; d=os.getenv('YUEYING_DEVICE') or 'auto'; ready=(d in ('auto','vulkan') and is_ready(os.getenv('YUEYING_MODEL','auto'))) or (d in ('auto','cpu','cuda') and importlib.util.find_spec('faster_whisper') is not None); sys.exit(not ready)"
+  & $Python -c "import importlib.util,os,sys; from kinolens.vulkan.backend import is_ready; d=os.getenv('KINOLENS_DEVICE') or 'auto'; ready=(d in ('auto','vulkan') and is_ready(os.getenv('KINOLENS_MODEL','auto'))) or (d in ('auto','cpu','cuda') and importlib.util.find_spec('faster_whisper') is not None); sys.exit(not ready)"
   if ($LASTEXITCODE) { $missing += 'ASR backend (whisper-cli/GGML or faster-whisper)' }
-  & $Python -m yueying.mcp_server --browser --check
+  & $Python -m kinolens.mcp_server --browser --check
   $handshakeCode = $LASTEXITCODE
   if ($handshakeCode) { $missing += "$Browser handshake" }
   if ($missing.Count) { throw ('Missing: ' + ($missing -join ', ')) }
-  & $Python -m yueying config show
+  & $Python -m kinolens config show
   if ($LASTEXITCODE) { throw 'Invalid preferences.' }
   Write-Host 'All checks passed.'
   if (!$c.setup_prompted -and !$c.setup_complete) {
-    Write-Host 'Agent: run yueying config offer and follow the installed Yueying skill for first-run preferences.'
+    Write-Host 'Agent: run kinolens config offer and follow the installed KinoLens skill for first-run preferences.'
   }
 } finally {
-  if ($null -eq $savedBrowser) { Remove-Item Env:YUEYING_BRIDGE_BROWSER -ErrorAction SilentlyContinue }
-  else { $env:YUEYING_BRIDGE_BROWSER = $savedBrowser }
+  if ($null -eq $savedBrowser) { Remove-Item Env:KINOLENS_BRIDGE_BROWSER -ErrorAction SilentlyContinue }
+  else { $env:KINOLENS_BRIDGE_BROWSER = $savedBrowser }
 }

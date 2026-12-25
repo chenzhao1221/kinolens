@@ -1,7 +1,7 @@
-"""Shared pytest fixtures for yueying.
+"""Shared pytest fixtures for kinolens.
 
 Fixture names follow the 0.2.0 spec: TEST_MP4, TEST_ZH (24 s TTS clips), REF_ZH / REF_DEMO (reference
-manifest.json files produced by a real ASR run), an autouse temporary YUEYING_OUT_DIR, and
+manifest.json files produced by a real ASR run), an autouse temporary KINOLENS_OUT_DIR, and
 anyio_backend="asyncio". test.mp4 and test_zh_small.mp4 are committed; the larger clips are git-ignored, so tests that need those are skipped when absent.
 """
 import os
@@ -61,7 +61,7 @@ def NOAUDIO_MP4(tmp_path_factory) -> Path:
     if not src.exists():
         pytest.skip(f"test media missing: {src}")
     out = tmp_path_factory.mktemp("noaudio") / "test_noaudio.mp4"
-    from yueying import ffm
+    from kinolens import ffm
     ffm.run(["-i", str(src), "-c", "copy", "-an", str(out)], timeout=120)
     return out
 
@@ -78,10 +78,10 @@ def ref_demo(REF_DEMO) -> Path:
 
 @pytest.fixture(autouse=True)
 def out_root(tmp_path, monkeypatch) -> Path:
-    """Every test gets its own YUEYING_OUT_DIR so nothing touches ~/yueying_out."""
-    monkeypatch.delenv("YUEYING_BRIDGE_BROWSER", raising=False)
-    root = tmp_path / "yueying_out"
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(root))
+    """Every test gets its own KINOLENS_OUT_DIR so nothing touches ~/kinolens_out."""
+    monkeypatch.delenv("KINOLENS_BRIDGE_BROWSER", raising=False)
+    root = tmp_path / "kinolens_out"
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(root))
     monkeypatch.setenv("PYTHONUTF8", "1")
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
     return root
@@ -94,7 +94,7 @@ def anyio_backend() -> str:
 
 @pytest.fixture
 def cli_env() -> dict:
-    """Environment for child `python -m yueying.cli` processes (UTF-8, no progress bars)."""
+    """Environment for child `python -m kinolens.cli` processes (UTF-8, no progress bars)."""
     env = dict(os.environ)
     env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                 "HF_HUB_DISABLE_PROGRESS_BARS": "1", "TQDM_DISABLE": "1"})

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to yueying. Versions follow [Semantic Versioning](https://semver.org/); the
+All notable changes to KinoLens（影镜） (package and CLI: kinolens). Versions follow [Semantic Versioning](https://semver.org/); the
 format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## 0.2.1 — 2026-09-13
@@ -15,7 +15,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/).
   timings) are kept. This affects every YouTube video without manual subtitles; all other
   srt/vtt sources go through the same parser, where a cue that only repeats the previous line
   is now folded into it. Videos already processed with 0.2.0 stay cached as they are — call
-  `watch_video(..., refresh=true)`, or delete the video's folder under `~/yueying_out`, to
+  `watch_video(..., refresh=true)`, or delete the video's folder under `~/kinolens_out`, to
   re-parse an affected video.
 - A cue is now terminated by a blank line, so a WebVTT cue identifier, a `NOTE` block or an
   SRT index line can no longer leak into the previous cue's text, and a cue whose text is a
@@ -32,23 +32,23 @@ format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## 0.2.0 — 2026-09-12
 
-First release with an MCP server. Install with `uvx yueying mcp --setup` or `pip install yueying`.
+First release with an MCP server. Install with `uvx kinolens mcp --setup` or `pip install kinolens`.
 
 ### Added
 
-- **MCP server** (`yueying mcp`, `yueying-mcp`, `python -m yueying mcp`; stdio) with six tools:
+- **MCP server** (`kinolens mcp`, `kinolens-mcp`, `python -m kinolens mcp`; stdio) with six tools:
   `watch_video`, `get_transcript`, `search_transcript`, `get_frames`, `get_frame_at`, `list_videos`.
-  Results are cached per video under `~/yueying_out` (`YUEYING_OUT_DIR`); `watch_video` long-polls
+  Results are cached per video under `~/kinolens_out` (`KINOLENS_OUT_DIR`); `watch_video` long-polls
   up to `wait_seconds` and answers `RUNNING` so hosts with short tool timeouts (Claude Desktop,
   Cursor) can simply call again; progress notifications every 1.5 s; one pipeline at a time with
   queueing; `.job` markers de-duplicate work across server processes; hard job timeout
-  (`YUEYING_JOB_TIMEOUT`, 7200 s) with process-tree kill.
-- `yueying mcp --setup` (version, ffmpeg path, GPU probe, Whisper model pre-download, 2-second
+  (`KINOLENS_JOB_TIMEOUT`, 7200 s) with process-tree kill.
+- `kinolens mcp --setup` (version, ffmpeg path, GPU probe, Whisper model pre-download, 2-second
   smoke test, ready-to-paste client config), `--check`, `--version`.
 - `--ui-lang {zh,en}`: language of report.md headings and labels (the server writes `en`).
 - `--model auto`: large-v3-turbo on an NVIDIA GPU, small on CPU; if the GPU trial fails the
   request falls back to small on CPU.
-- `manifest.json` schema 2: additive keys `schema`, `yueying_version`, `created_at`, `ui_lang`,
+- `manifest.json` schema 2: additive keys `schema`, `kinolens_version`, `created_at`, `ui_lang`,
   `options`, `out_dir`; `report.load_manifest()` rebases paths of moved folders and reads 0.1.x
   folders.
 - New modules `mcp_server.py`, `store.py`, `query.py`, `models.py`, `__main__.py`.
@@ -70,15 +70,15 @@ First release with an MCP server. Install with `uvx yueying mcp --setup` or `pip
   instead, the log says `场景检测超时，按固定间隔抽帧` and `manifest.json` records it in `notes`
   (shown as `Note:` in the MCP `DONE` reply).
 - English PyPI summary, keywords and classifiers; `Development Status :: 4 - Beta`.
-- `install.cmd` (Windows one-click) now also writes `yueying-mcp.cmd`, runs `yueying mcp --setup`
+- `install.cmd` (Windows one-click) now also writes `kinolens-mcp.cmd`, runs `kinolens mcp --setup`
   and prints the Claude Desktop JSON with the absolute executable path (written with forward
   slashes, which JSON and Windows both accept — cmd.exe cannot reliably double backslashes).
-- `yueying mcp --setup` run through `uvx` prints the absolute path of `uvx` as the `command`,
+- `kinolens mcp --setup` run through `uvx` prints the absolute path of `uvx` as the `command`,
   so hosts that start without the user's PATH (Claude Desktop) do not hit `spawn uvx ENOENT`.
 
 ### Compatibility
 
-- CLI flags, defaults (`--model large-v3-turbo`, `./yueying_out/<name>`, Chinese log lines and
+- CLI flags, defaults (`--model large-v3-turbo`, `./kinolens_out/<name>`, Chinese log lines and
   report.md) and the `--json` output line are unchanged from 0.1.x.
 - Planned for 0.3: the CLI's default report language switches to English (`--ui-lang zh` keeps
   Chinese); `forget_video` / prune tools; `--all` (playlists) over MCP.
@@ -86,15 +86,15 @@ First release with an MCP server. Install with `uvx yueying mcp --setup` or `pip
 ### Release checklist (maintainers)
 
 1. `pytest -q -m "not asr and not net"` green locally and in CI; `pytest -m asr` once on a machine with the model cached.
-2. Stdout purity: `python -m yueying.mcp_server < NUL > wire.txt 2> err.txt` for a few seconds — every non-empty line of `wire.txt` must parse as JSON, `err.txt` has no `Traceback`.
-3. `npx @modelcontextprotocol/inspector -e PYTHONUTF8=1 <venv>/Scripts/yueying-mcp.exe` (or `uvx yueying mcp` after release; the Inspector swallows a bare `-m`, so do not pass `<python> -m yueying.mcp_server`): tools/list, `watch_video` on `test-media/test_zh.mp4`, images render.
+2. Stdout purity: `python -m kinolens.mcp_server < NUL > wire.txt 2> err.txt` for a few seconds — every non-empty line of `wire.txt` must parse as JSON, `err.txt` has no `Traceback`.
+3. `npx @modelcontextprotocol/inspector -e PYTHONUTF8=1 <venv>/Scripts/kinolens-mcp.exe` (or `uvx kinolens mcp` after release; the Inspector swallows a bare `-m`, so do not pass `<python> -m kinolens.mcp_server`): tools/list, `watch_video` on `test-media/test_zh.mp4`, images render.
 4. `tests/test_version_sync.py` passes (server.json = pyproject = `__version__` = plugin.json); README line 1 carries the `mcp-name` marker.
-5. TestPyPI upload, then `uvx --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ yueying mcp --check` and `--setup` cold.
+5. TestPyPI upload, then `uvx --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ kinolens mcp --check` and `--setup` cold.
 6. GitHub Release → PyPI (trusted publishing) → MCP Registry (OIDC job). Registry versions are immutable: a bad 0.2.0 becomes 0.2.1.
 
 ## 0.1.3 — 2026-09-09
 
-- Several inputs in one run (`yueying a.mp4 b.mp4 <url>`), one folder each under `--out` plus an
+- Several inputs in one run (`kinolens a.mp4 b.mp4 <url>`), one folder each under `--out` plus an
   `index.md`; exit code 1 when any input failed.
 - `--all`: process every entry of a Bilibili multi-part video / collection / playlist
   (`download.list_entries`).

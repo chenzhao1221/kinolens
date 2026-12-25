@@ -2,7 +2,7 @@
 
 Default layout (can be moved with env vars)::
 
-    ~/.yueying-vulkan/
+    ~/.kinolens-vulkan/
     ├── bin/
     │   ├── whisper-cli.exe
     │   ├── *.dll
@@ -11,10 +11,10 @@ Default layout (can be moved with env vars)::
         └── ggml-*.bin
 
 Overrides (highest priority first):
-    YUEYING_VULKAN_HOME / YUYING_VK_HOME / WHISPER_VK_HOME   whole app directory
-    YUEYING_VULKAN_BIN  / YUYING_VK_BIN                      bin directory only
-    YUEYING_VULKAN_MODELS / YUYING_VK_MODELS / WHISPER_VK_MODELS   models directory only
-    YUEYING_VULKAN_ICD                                       explicit ICD json
+    KINOLENS_VULKAN_HOME / YUYING_VK_HOME / WHISPER_VK_HOME   whole app directory
+    KINOLENS_VULKAN_BIN  / YUYING_VK_BIN                      bin directory only
+    KINOLENS_VULKAN_MODELS / YUYING_VK_MODELS / WHISPER_VK_MODELS   models directory only
+    KINOLENS_VULKAN_ICD                                       explicit ICD json
 
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-APP_DIR_NAME = ".yueying-vulkan"
+APP_DIR_NAME = ".kinolens-vulkan"
 EXE_NAME = "whisper-cli.exe" if os.name == "nt" else "whisper-cli"
 
 
@@ -35,15 +35,15 @@ def _env(*names: str) -> Path | None:
 
 
 def _home_env() -> Path | None:
-    return _env("YUEYING_VULKAN_HOME", "YUYING_VK_HOME", "WHISPER_VK_HOME")
+    return _env("KINOLENS_VULKAN_HOME", "YUYING_VK_HOME", "WHISPER_VK_HOME")
 
 
 def _bin_env() -> Path | None:
-    return _env("YUEYING_VULKAN_BIN", "YUYING_VK_BIN")
+    return _env("KINOLENS_VULKAN_BIN", "YUYING_VK_BIN")
 
 
 def _models_env() -> Path | None:
-    return _env("YUEYING_VULKAN_MODELS", "YUYING_VK_MODELS", "WHISPER_VK_MODELS")
+    return _env("KINOLENS_VULKAN_MODELS", "YUYING_VK_MODELS", "WHISPER_VK_MODELS")
 
 
 def app_dir() -> Path:
@@ -86,7 +86,7 @@ def cli_path() -> Path:
 
 def icd_path() -> Path | None:
     """Optional pinned ICD json; None means use the system driver."""
-    env = _env("YUEYING_VULKAN_ICD")
+    env = _env("KINOLENS_VULKAN_ICD")
     if env is not None:
         return env
     for d in bin_dirs():

@@ -2,7 +2,7 @@
 that log through a child process, and the 9-class error classifier.
 
 The fixture was captured with
-    python -m yueying.cli test-media/test_zh.mp4 --out <tmp>/fx --json --ui-lang en
+    python -m kinolens.cli test-media/test_zh.mp4 --out <tmp>/fx --json --ui-lang en
 on a machine with a GPU and a cached large-v3-turbo model, so it contains the 模型 / 检测语言 / 识别进度 lines.
 No ffmpeg, ASR or network is needed here.
 """
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from yueying import mcp_server as S
+from kinolens import mcp_server as S
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cli_log_sample.txt"
 
@@ -128,9 +128,9 @@ def test_parse_line_plain(line):
 def _replay_job(tmp_path, monkeypatch, *, create_manifest=True, model_cached=True):
     """Run a Job whose child just prints the fixture; the entry gets the fixture's manifest as manifest.json."""
     hub = tmp_path / "hub"
-    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
-    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
-    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(tmp_path / "no-vulkan"))
+    monkeypatch.delenv("KINOLENS_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_MODELS", raising=False)
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(tmp_path / "no-vulkan"))
     if model_cached:
         snap = hub / "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo" / "snapshots" / "abc"
         snap.mkdir(parents=True)
@@ -187,9 +187,9 @@ def test_job_model_not_cached_message(tmp_path, monkeypatch):
 def test_model_cache_status(tmp_path, monkeypatch):
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
-    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
-    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
-    monkeypatch.setenv("YUEYING_VULKAN_HOME", str(tmp_path / "no-vulkan"))
+    monkeypatch.delenv("KINOLENS_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("KINOLENS_VULKAN_MODELS", raising=False)
+    monkeypatch.setenv("KINOLENS_VULKAN_HOME", str(tmp_path / "no-vulkan"))
     assert S._model_cache_status("small", "auto") == (False, "~480 MB")
     assert S._model_cache_status("auto", "auto") == (False, "~480 MB (CPU) / ~1.6 GB (GPU)")
     snap = hub / "models--Systran--faster-whisper-small" / "snapshots" / "h"
@@ -254,7 +254,7 @@ def test_classify_model_download():
     lines = ["  模型 large-v3-turbo，设备 cuda (float16)；首次使用会下载模型，请耐心等待",
              "requests.exceptions.ConnectionError: HTTPSConnectionPool(host='huggingface.co', port=443): Max retries exceeded"]
     text = S.classify_error(lines, 1, None, "")
-    assert text.startswith('ERROR: could not download the Whisper speech model. Run "yueying mcp --setup"')
+    assert text.startswith('ERROR: could not download the Whisper speech model. Run "kinolens mcp --setup"')
     assert "HF_ENDPOINT=https://hf-mirror.com" in text
 
 
@@ -265,7 +265,7 @@ def test_classify_gpu():
 
 
 def test_classify_ffmpeg():
-    lines = ["[1/4] 本地文件 C:\\x\\a.mp4", "yueying.ffm.MediaError: ffmpeg 读不了这个文件：C:\\x\\a.mp4",
+    lines = ["[1/4] 本地文件 C:\\x\\a.mp4", "kinolens.ffm.MediaError: ffmpeg 读不了这个文件：C:\\x\\a.mp4",
              "C:\\x\\a.mp4: Invalid data found when processing input"]
     text = S.classify_error(lines, 1, None, "")
     assert text.startswith("ERROR: ffmpeg could not read this file — it does not look like a playable video/audio file.")
@@ -273,7 +273,7 @@ def test_classify_ffmpeg():
 
 def test_classify_timeout_and_default():
     text = S.classify_error(["a"], -1, "timeout", "")
-    assert text.startswith(f"ERROR: the job exceeded YUEYING_JOB_TIMEOUT ({int(S.JOB_TIMEOUT)} s) and was stopped.")
+    assert text.startswith(f"ERROR: the job exceeded KINOLENS_JOB_TIMEOUT ({int(S.JOB_TIMEOUT)} s) and was stopped.")
     text = S.classify_error([f"line {i}" for i in range(30)], 3, None, "")
     assert text.startswith("ERROR: processing failed (exit code 3).\nlog:\n")
     assert text.splitlines()[2:] == [f"line {i}" for i in range(20, 30)]      # last 10 raw lines
@@ -284,7 +284,7 @@ def test_classify_ignores_recoverable_gpu_fallback_line():
     fallback = "  GPU 不可用（RuntimeError: CUDA failed with error cudnn not found），退回 CPU"
     lines = ["[2/4] 字幕", "  模型 large-v3-turbo，设备 cuda (float16)", fallback,
              "  模型 small，设备 cpu (int8)；首次使用会下载模型，请耐心等待", "[3/4] 画面",
-             "yueying.ffm.MediaError: ffmpeg 失败: ...", "x.mp4: Invalid data found when processing input"]
+             "kinolens.ffm.MediaError: ffmpeg 失败: ...", "x.mp4: Invalid data found when processing input"]
     assert S.classify_error(lines, 1, None, "C:/x.mp4").startswith("ERROR: ffmpeg could not read this file")
     lines = ["[2/4] 字幕", fallback, "Traceback (most recent call last):", "KeyError: 'x'"]
     assert S.classify_error(lines, 1, None, "C:/x.mp4").startswith("ERROR: processing failed (exit code 1).")
@@ -325,17 +325,17 @@ def test_covers_rule():
 
 
 def test_build_command(monkeypatch):
-    monkeypatch.delenv("YUEYING_LANG", raising=False)
-    monkeypatch.delenv("YUEYING_DEVICE", raising=False)
-    monkeypatch.delenv("YUEYING_KEEP_SOURCE", raising=False)
+    monkeypatch.delenv("KINOLENS_LANG", raising=False)
+    monkeypatch.delenv("KINOLENS_DEVICE", raising=False)
+    monkeypatch.delenv("KINOLENS_KEEP_SOURCE", raising=False)
     cmd = S.build_command("C:/v.mp4", Path("C:/out/e"), mode="frames", language="zh", model="small",
                           frame_interval_seconds=2.0, cookies_from_browser="edge")
-    assert cmd[:3] == [sys.executable, "-m", "yueying.cli"]
+    assert cmd[:3] == [sys.executable, "-m", "kinolens.cli"]
     assert cmd[3:] == ["C:/v.mp4", "--out", os.path.join("C:/out", "e").replace("/", os.sep) if os.name == "nt" else "C:/out/e",
                        "--json", "--ui-lang", "en", "--model", "small", "--device", "auto", "--profile", "full",
                        "--lang", "zh", "--no-asr", "--interval", "2.0", "--cookies-from-browser", "edge"]
-    monkeypatch.setenv("YUEYING_KEEP_SOURCE", "1")
-    monkeypatch.setenv("YUEYING_DEVICE", "cpu")
+    monkeypatch.setenv("KINOLENS_KEEP_SOURCE", "1")
+    monkeypatch.setenv("KINOLENS_DEVICE", "cpu")
     cmd = S.build_command("https://youtu.be/abc12345", Path("C:/out/e"), mode="transcript")
     assert "--no-frames" in cmd and "--keep" in cmd and cmd[cmd.index("--device") + 1] == "cpu"
     assert cmd[cmd.index("--profile") + 1] == "lean"
@@ -349,18 +349,18 @@ def test_import_is_light():
 
 # --------------------------------------------------------------------------- hardening
 def test_env_numbers_never_crash_import(monkeypatch):
-    monkeypatch.setenv("YUEYING_MAX_JOBS", "abc")
-    monkeypatch.setenv("YUEYING_JOB_TIMEOUT", "1h")
-    assert S._env_number("YUEYING_MAX_JOBS", 1, int) == 1
-    assert S._env_number("YUEYING_JOB_TIMEOUT", 7200.0, float) == 7200.0
-    monkeypatch.setenv("YUEYING_MAX_JOBS", " 2 ")
-    assert S._env_number("YUEYING_MAX_JOBS", 1, int) == 2
-    r = subprocess.run([sys.executable, "-c", "import yueying.mcp_server as m; print(m.JOB_TIMEOUT, m._SLOT._value)"],
-                       env={**os.environ, "YUEYING_MAX_JOBS": "abc", "YUEYING_JOB_TIMEOUT": "1h", "PYTHONUTF8": "1"},
+    monkeypatch.setenv("KINOLENS_MAX_JOBS", "abc")
+    monkeypatch.setenv("KINOLENS_JOB_TIMEOUT", "1h")
+    assert S._env_number("KINOLENS_MAX_JOBS", 1, int) == 1
+    assert S._env_number("KINOLENS_JOB_TIMEOUT", 7200.0, float) == 7200.0
+    monkeypatch.setenv("KINOLENS_MAX_JOBS", " 2 ")
+    assert S._env_number("KINOLENS_MAX_JOBS", 1, int) == 2
+    r = subprocess.run([sys.executable, "-c", "import kinolens.mcp_server as m; print(m.JOB_TIMEOUT, m._SLOT._value)"],
+                       env={**os.environ, "KINOLENS_MAX_JOBS": "abc", "KINOLENS_JOB_TIMEOUT": "1h", "PYTHONUTF8": "1"},
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr[-800:]
     assert r.stdout.split() == ["7200.0", "1"]
-    assert "ignoring YUEYING_MAX_JOBS" in r.stderr and "ignoring YUEYING_JOB_TIMEOUT" in r.stderr
+    assert "ignoring KINOLENS_MAX_JOBS" in r.stderr and "ignoring KINOLENS_JOB_TIMEOUT" in r.stderr
 
 
 def _fake_entry(folder: Path) -> None:
@@ -380,7 +380,7 @@ def _fake_entry(folder: Path) -> None:
 
 
 def test_clear_entry_never_wipes_a_user_folder(tmp_path, monkeypatch):
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(tmp_path / "root"))
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(tmp_path / "root"))
     docs = tmp_path / "Documents"
     _fake_entry(docs)
     (docs / "thesis.docx").write_text("precious")
@@ -410,7 +410,7 @@ def test_clear_entry_never_wipes_a_user_folder(tmp_path, monkeypatch):
 
 
 def test_live_marker_ignores_finished_job(tmp_path):
-    from yueying import store
+    from kinolens import store
     entry = tmp_path / "e"
     store.write_job_marker(entry, os.getpid())                # "running" (this pid is alive)
     assert S._live_marker(entry) is not None
@@ -422,11 +422,11 @@ def test_live_marker_ignores_finished_job(tmp_path):
 
 
 def test_launch_command_prefers_installed_executable(monkeypatch, tmp_path):
-    exe = Path(sys.executable).parent / ("yueying-mcp.exe" if os.name == "nt" else "yueying-mcp")
+    exe = Path(sys.executable).parent / ("kinolens-mcp.exe" if os.name == "nt" else "kinolens-mcp")
     monkeypatch.delenv("UV_INTERNAL__PARENT_INTERPRETER", raising=False)
     if exe.is_file():
         assert S._launch_command() == [str(exe)]
     fake = tmp_path / "uv" / "cache" / "archive-v0" / "abc" / "Scripts" / "python.exe"
     monkeypatch.setattr(sys, "executable", str(fake))
     monkeypatch.setattr(S.shutil, "which", lambda name: "C:/uvx.exe" if name == "uvx" else None)
-    assert S._launch_command() == [str(fake), "-m", "yueying", "mcp"]
+    assert S._launch_command() == [str(fake), "-m", "kinolens", "mcp"]

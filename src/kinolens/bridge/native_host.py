@@ -54,7 +54,7 @@ def chrome_main():
 
 def main(browser="Edge"):
     # Native hosts inherit the browser environment, not the MCP process's.
-    os.environ["YUEYING_BRIDGE_BROWSER"] = browser
+    os.environ["KINOLENS_BRIDGE_BROWSER"] = browser
     try:
         import msvcrt
         cfg = Config.load()
@@ -63,7 +63,7 @@ def main(browser="Edge"):
             msvcrt.setmode(stream.fileno(), os.O_BINARY)
         relay(cfg.extension, sys.stdin.buffer, sys.stdout.buffer)
     except Exception:
-        print("Yueying bridge disconnected", file=sys.stderr)
+        print("KinoLens bridge disconnected", file=sys.stderr)
         return 1
     return 0
 

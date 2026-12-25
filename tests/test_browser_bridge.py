@@ -17,9 +17,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from yueying import ffm
-from yueying.bridge import media, ipc, tools, jobs
-from yueying.bridge.policy import Config, Failure, page
+from kinolens import ffm
+from kinolens.bridge import media, ipc, tools, jobs
+from kinolens.bridge.policy import Config, Failure, page
 
 VIDEO = Path(__file__).resolve().parents[1] / "test-media" / "test_zh_small.mp4"
 URL = "https://www.douyin.com/video/123"
@@ -238,7 +238,7 @@ def packets(pieces, kind):
 
 @pytest.mark.parametrize("kind", ["silent", "direct", "dual", "ts", "fmp4"])
 def test_pipeline(mgr, tmp_path, kind):
-    if kind != "silent" and not os.getenv("YUEYING_BRIDGE_TEST_ASR"):
+    if kind != "silent" and not os.getenv("KINOLENS_BRIDGE_TEST_ASR"):
         pytest.skip("opt-in local ASR integration")
     t = time.perf_counter()
     app = tools.browser_tools(mgr)
@@ -352,7 +352,7 @@ def ready(mgr, clock, monkeypatch):
 
 
 def test_media_config(tmp_path, monkeypatch):
-    from yueying.bridge import policy
+    from kinolens.bridge import policy
     path = tmp_path / "config.json"
     monkeypatch.setattr(policy, "CONFIG", path)
     data = dict(downloads=str(tmp_path), workspace=str(tmp_path), extension="a" * 32)
@@ -563,8 +563,8 @@ def test_interrupted_index_cleanup(mgr, ready, monkeypatch, cancel):
 
 
 def test_export_requires_opt_in_and_explicit_request(mgr, ready, clock, tmp_path, monkeypatch):
-    from yueying.bridge import policy
-    from yueying.bridge.preferences import configure
+    from kinolens.bridge import policy
+    from kinolens.bridge.preferences import configure
 
     monkeypatch.setattr(policy, "CONFIG", tmp_path / "config.json")
     configure("install", downloads=mgr.cfg.downloads, workspace=mgr.cfg.workspace,
@@ -609,7 +609,7 @@ def test_crash_cleanup_only_owned_files(mgr, ready):
         path.write_bytes(b"partial")
     crashed = mgr.base / str(uuid.uuid4())
     (crashed / "index").mkdir(parents=True)
-    (crashed / ".yueying").write_text(crashed.name)
+    (crashed / ".kinolens").write_text(crashed.name)
     for name in ("raw.webm", "video.m4s", "source.part.mp4", "stream.ts", "index/audio.wav", "ready.tmp"):
         (crashed / name).write_bytes(b"partial")
     unowned = mgr.base / str(uuid.uuid4())
@@ -626,14 +626,14 @@ def test_crash_cleanup_only_owned_files(mgr, ready):
 
 
 def test_bili_stale_cid_eviction(mgr):
-    from yueying.bridge.jobs import Task
+    from kinolens.bridge.jobs import Task
     url = "https://www.bilibili.com/video/BV1234567890/?p=2"
     cid_state = {"cid": "45"}
     mgr.cid_resolver = lambda bv, p: cid_state["cid"]
     jid = str(uuid.uuid4())
     root = mgr.base / jid
     root.mkdir(parents=True, exist_ok=True)
-    (root / ".yueying").write_text(jid)
+    (root / ".kinolens").write_text(jid)
     src = root / "source.mp4"
     src.write_bytes(b"x")
     (root / "ready.json").write_text("{}")
@@ -647,7 +647,7 @@ def test_bili_stale_cid_eviction(mgr):
 
 
 def test_policy_allows_hlsjs_demo_exact_only():
-    from yueying.bridge import policy
+    from kinolens.bridge import policy
     assert policy.page("https://hlsjs.video-dev.org/demo/") == ("https://hlsjs.video-dev.org/demo/", None)
     with pytest.raises(policy.Failure) as exc:
         policy.page("https://hlsjs.video-dev.org/demo/?src=https://evil.example/a.m3u8")
@@ -656,19 +656,19 @@ def test_policy_allows_hlsjs_demo_exact_only():
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
 def test_parallel_browsers(monkeypatch, tmp_path):
-    from yueying.bridge import policy
-    from yueying.bridge.preferences import configure
+    from kinolens.bridge import policy
+    from kinolens.bridge.preferences import configure
     monkeypatch.setattr(policy, "CONFIG", tmp_path / "config.json")
     real_address = ipc.address
     monkeypatch.setattr(ipc, "address", lambda: real_address() + ".test-" + str(os.getpid()))
     links, handles = [], []
     try:
         for browser, letter in (("Edge", "a"), ("Chrome", "b")):
-            monkeypatch.setenv("YUEYING_BRIDGE_BROWSER", browser)
+            monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", browser)
             configure("install", downloads=tmp_path / browser, extension=letter * 32)
             links.append(ipc.Link(letter * 32))
         for i, browser in enumerate(("Edge", "Chrome")):
-            monkeypatch.setenv("YUEYING_BRIDGE_BROWSER", browser)
+            monkeypatch.setenv("KINOLENS_BRIDGE_BROWSER", browser)
             cfg = Config.load()
             assert cfg.downloads == tmp_path / browser
             h = ipc.connect()
@@ -686,8 +686,8 @@ def test_parallel_browsers(monkeypatch, tmp_path):
 
 
 def test_unsupported_platform_and_binary(monkeypatch, capsys):
-    from yueying import mcp_server
-    from yueying.vulkan import download
+    from kinolens import mcp_server
+    from kinolens.vulkan import download
     monkeypatch.setattr(mcp_server, "_WIN", False)
     with pytest.raises(SystemExit):
         mcp_server.main(["--browser"])

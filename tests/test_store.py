@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from yueying import store
+from kinolens import store
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_MP4 = ROOT / "test-media" / "test.mp4"
@@ -125,7 +125,7 @@ def test_entry_name_rules(tmp_path):
 
 
 def test_entry_name_truncates_cjk_to_40(tmp_path):
-    stem = "阅影测试视频" * 10          # 60 CJK chars
+    stem = "影镜测试视频" * 10          # 60 CJK chars
     f = tmp_path / (stem + ".mp4")
     f.write_bytes(b"data")
     n = store.entry_name(str(f))
@@ -148,15 +148,15 @@ def test_entry_name_never_empty_slug(tmp_path):
 
 # ----------------------------------------------------------------------------- out_root
 def test_out_root_env_and_default(monkeypatch, tmp_path):
-    monkeypatch.delenv("YUEYING_OUT_DIR", raising=False)
-    assert store.out_root() == Path.home() / "yueying_out"
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(tmp_path / "custom"))
+    monkeypatch.delenv("KINOLENS_OUT_DIR", raising=False)
+    assert store.out_root() == Path.home() / "kinolens_out"
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(tmp_path / "custom"))
     assert store.out_root() == Path(os.path.abspath(tmp_path / "custom"))
-    monkeypatch.setenv("YUEYING_OUT_DIR", "~/yy_root_test")
+    monkeypatch.setenv("KINOLENS_OUT_DIR", "~/yy_root_test")
     r = store.out_root()
     assert r.is_absolute() and "~" not in str(r) and r.name == "yy_root_test"
-    monkeypatch.setenv("YUEYING_OUT_DIR", "   ")
-    assert store.out_root() == Path.home() / "yueying_out"
+    monkeypatch.setenv("KINOLENS_OUT_DIR", "   ")
+    assert store.out_root() == Path.home() / "kinolens_out"
 
 
 # ----------------------------------------------------------------------------- resolve
@@ -180,11 +180,11 @@ def test_resolve_four_ways(tmp_path, monkeypatch):
     (root / "not-an-entry").mkdir()                          # folder without manifest
     (root / "junk.txt").write_text("x")
 
-    # (a) by 8-hex video_id (any case), explicit root and via $YUEYING_OUT_DIR
+    # (a) by 8-hex video_id (any case), explicit root and via $KINOLENS_OUT_DIR
     key = store.source_key(str(video))
     assert store.resolve(key, root) == e_file
     assert store.resolve(key.upper(), root) == e_file
-    monkeypatch.setenv("YUEYING_OUT_DIR", str(root))
+    monkeypatch.setenv("KINOLENS_OUT_DIR", str(root))
     assert store.resolve(key) == e_file
     assert store.resolve(store.source_key(url)) == e_url
     assert store.resolve("00000000", root) is None

@@ -23,7 +23,7 @@ ENV = dict(os.environ, PYTHONUTF8="1", HF_HUB_DISABLE_PROGRESS_BARS="1", TQDM_DI
 
 def cli_run(out: Path) -> dict:
     """CLI path: English clip, real recognition, keyframes, report."""
-    cmd = [sys.executable, "-m", "yueying.cli", str(EN), "--model", "tiny", "--device", "cpu",
+    cmd = [sys.executable, "-m", "kinolens.cli", str(EN), "--model", "tiny", "--device", "cpu",
            "--lang", "en", "--profile", "full", "--out", str(out), "--json"]
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=ENV)
     print(p.stdout[-2000:], file=sys.stderr)
@@ -43,8 +43,8 @@ def cli_run(out: Path) -> dict:
 async def mcp_run(out_root: Path) -> None:
     """MCP path: Chinese clip end to end, then the read tools."""
     # pin CPU so the assertion below holds on a GPU machine too (runners have none)
-    env = dict(ENV, YUEYING_OUT_DIR=str(out_root), YUEYING_DEVICE="cpu")
-    params = StdioServerParameters(command=sys.executable, args=["-m", "yueying.mcp_server"], env=env)
+    env = dict(ENV, KINOLENS_OUT_DIR=str(out_root), KINOLENS_DEVICE="cpu")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "kinolens.mcp_server"], env=env)
     with open(out_root / "server_stderr.log", "w", encoding="utf-8") as errlog:
         async with stdio_client(params, errlog=errlog) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=1800) as session:

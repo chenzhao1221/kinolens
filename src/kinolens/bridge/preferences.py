@@ -1,4 +1,4 @@
-"""Local, non-interactive preferences for the Yueying skill and Bridge.ps1."""
+"""Local, non-interactive preferences for the KinoLens skill and Bridge.ps1."""
 import argparse
 import json
 import tempfile
@@ -63,7 +63,7 @@ def configure(action, **changes):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="yueying config", allow_abbrev=False)
+    parser = argparse.ArgumentParser(prog="kinolens config", allow_abbrev=False)
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("show", help="validate and print current preferences")
     sub.add_parser("offer", help="after successful checks, offer setup once")

@@ -16,14 +16,14 @@ from pathlib import Path
 
 import pytest
 
-from yueying import __version__, asr, ffm, models, report
-from yueying import frames as fr
+from kinolens import __version__, asr, ffm, models, report
+from kinolens import frames as fr
 
 REPO = Path(__file__).resolve().parents[1]
 FIX = Path(__file__).parent / "fixtures" / "cli_baseline"
 OPTION_KEYS = {"model", "device", "lang", "interval", "frames", "scene", "no_dedupe", "no_frames",
                "no_asr", "force_asr", "keep", "ui_lang", "profile"}
-NEW_KEYS = {"schema", "yueying_version", "created_at", "ui_lang", "options", "out_dir", "uploader", "has_audio"}
+NEW_KEYS = {"schema", "kinolens_version", "created_at", "ui_lang", "options", "out_dir", "uploader", "has_audio"}
 
 
 # tail of a placeholder path, e.g. <OUT>\frames\f001.jpg (JSON) or <OUT>/frames/f001.jpg (posix)
@@ -54,7 +54,7 @@ def _fixture(name: str, fn: str) -> str:
 
 
 def run_cli(args, env, timeout=600) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-m", "yueying.cli", *args], capture_output=True, text=True,
+    return subprocess.run([sys.executable, "-m", "kinolens.cli", *args], capture_output=True, text=True,
                           encoding="utf-8", errors="replace", env=env, timeout=timeout)
 
 
@@ -95,7 +95,7 @@ def test_manifest_on_disk_has_schema_2_and_additive_keys(tmp_path, cli_env, TEST
     m = json.loads((Path(out) / "manifest.json").read_text(encoding="utf-8"))
 
     assert m["schema"] == 2
-    assert m["yueying_version"] == __version__
+    assert m["kinolens_version"] == __version__
     assert m["ui_lang"] == "zh"
     assert os.path.normcase(m["out_dir"]) == os.path.normcase(os.path.abspath(out))
     datetime.fromisoformat(m["created_at"])          # ISO 8601 with local offset
@@ -180,7 +180,7 @@ def test_multi_input_still_writes_index(tmp_path, cli_env, TEST_MP4, TEST_ZH):
     p = run_cli([TEST_MP4.as_posix(), TEST_ZH.as_posix(), "--no-asr", "--profile", "full", "--out", out, "--json"], cli_env)
     assert p.returncode == 0, p.stdout + p.stderr
     index = (Path(out) / "index.md").read_text(encoding="utf-8")
-    assert "# 阅影批量结果（2 个视频）" in index
+    assert "# KinoLens（影镜）批量结果（2 个视频）" in index
     assert "[test/report.md](test/report.md)" in index and "[test_zh/report.md](test_zh/report.md)" in index
     arr = _json_line(p)
     assert isinstance(arr, list) and [x["title"] for x in arr] == ["test", "test_zh"]
@@ -209,27 +209,27 @@ def test_single_missing_file_propagates_file_not_found(tmp_path, cli_env):
 
 # ---------------------------------------------------------------------------------------------- entry points
 
-@pytest.mark.parametrize("mod", ["yueying", "yueying.cli"])
+@pytest.mark.parametrize("mod", ["kinolens", "kinolens.cli"])
 def test_version_flag(mod, cli_env):
     p = subprocess.run([sys.executable, "-m", mod, "--version"], capture_output=True, text=True, env=cli_env)
     assert p.returncode == 0
-    assert p.stdout.strip() == f"yueying {__version__}"
+    assert p.stdout.strip() == f"kinolens {__version__}"
 
 
 def test_mcp_subcommand_dispatches_to_mcp_server(monkeypatch):
-    from yueying import cli
+    from kinolens import cli
     calls = []
-    fake = types.ModuleType("yueying.mcp_server")
+    fake = types.ModuleType("kinolens.mcp_server")
     fake.main = lambda argv=None: calls.append(list(argv)) or 7
-    monkeypatch.setitem(sys.modules, "yueying.mcp_server", fake)
+    monkeypatch.setitem(sys.modules, "kinolens.mcp_server", fake)
     assert cli.main(["mcp", "--check"]) == 7
     assert cli.main(["mcp"]) == 7
     assert calls == [["--check"], []]
 
 
 def test_mcp_subcommand_without_server_module_fails_cleanly(monkeypatch, capsys):
-    from yueying import cli
-    monkeypatch.setitem(sys.modules, "yueying.mcp_server", None)      # makes the import raise ImportError
+    from kinolens import cli
+    monkeypatch.setitem(sys.modules, "kinolens.mcp_server", None)      # makes the import raise ImportError
     assert cli.main(["mcp"]) == 1
     err = capsys.readouterr().err
     assert "MCP server module is not available" in err
@@ -315,7 +315,7 @@ def test_load_manifest_handles_0_1_x_folder_without_out_dir(tmp_path):
     (folder / "frames").mkdir(parents=True)
     for rel in ("report.md", "transcript.txt", "transcript.srt", "grid_01.jpg", "frames/f001_00m01s.jpg"):
         (folder / rel).write_bytes(b"x")
-    gone = str(tmp_path / "gone" / "yueying_out" / "old")             # original location, no longer exists
+    gone = str(tmp_path / "gone" / "kinolens_out" / "old")             # original location, no longer exists
     old = {"title": "old", "source": "old.mp4", "duration": 24.0, "width": 1280, "height": 720,
            "text_source": {"kind": "none", "desc": "无"},
            "report": os.path.join(gone, "report.md"),

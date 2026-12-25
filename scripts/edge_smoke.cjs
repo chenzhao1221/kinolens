@@ -21,8 +21,8 @@ function setup(action, args=[]) {
 }
 async function run() {
   assert(python && host)
-  assert(!fs.existsSync(path.join(os.homedir(),".yueying-bridge","config.json")))
-  execFileSync(ps, ["-NoProfile","-Command","if(Test-Path 'HKCU:\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.yueying.bridge'){exit 1}"],{windowsHide:true})
+  assert(!fs.existsSync(path.join(os.homedir(),".kinolens-bridge","config.json")))
+  execFileSync(ps, ["-NoProfile","-Command","if(Test-Path 'HKCU:\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.kinolens.bridge'){exit 1}"],{windowsHide:true})
   fs.mkdirSync(downloads)
   fs.mkdirSync(path.join(profile,"Default"),{recursive:true})
   fs.writeFileSync(path.join(profile,"Default","Preferences"),JSON.stringify({
@@ -62,7 +62,7 @@ async function run() {
     setup("Install",["-Python",python,"-HostExe",host,"-ExtensionId",id,"-Downloads",downloads,
                      "-Workspace",path.join(temp,"work")])
     installed = true
-    execFileSync(python,["-c","from yueying.bridge.policy import CONFIG,Config; Config.load()"],{windowsHide:true,stdio:"inherit"})
+    execFileSync(python,["-c","from kinolens.bridge.policy import CONFIG,Config; Config.load()"],{windowsHide:true,stdio:"inherit"})
     child = spawn(python, [path.join(__dirname,"edge_smoke.py")], {stdio:"inherit",windowsHide:true})
     const code = await new Promise(resolve=>child.once("exit",resolve))
     const report = await w.evaluate(async()=>({

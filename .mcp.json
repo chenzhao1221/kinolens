@@ -1,12 +1,12 @@
 {
   "mcpServers": {
-    "yueying": {
+    "kinolens": {
       "type": "stdio",
-      "command": "yueying-mcp",
+      "command": "kinolens-mcp",
       "args": [],
       "env": {
         "PYTHONUTF8": "1",
-        "YUEYING_DEVICE": "auto"
+        "KINOLENS_DEVICE": "auto"
       },
       "timeout": 1800000
     }

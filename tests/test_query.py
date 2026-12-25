@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from yueying import query, store
+from kinolens import query, store
 
 ROOT = Path(__file__).resolve().parents[1]
 REF_ZH = ROOT / "test-media" / "out_zh"
@@ -20,7 +20,7 @@ def _load(folder: Path) -> dict:
     """Reference manifest with its recorded (Windows, absolute) paths rebased onto this checkout."""
     if not (folder / "manifest.json").is_file():
         pytest.skip(f"reference output missing: {folder}")
-    from yueying.report import load_manifest
+    from kinolens.report import load_manifest
     return load_manifest(str(folder))
 
 

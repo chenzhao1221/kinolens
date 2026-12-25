@@ -4,7 +4,7 @@ import zipfile
 from pathlib import Path
 
 dist = Path("dist")
-archive, = dist.glob("yueying-*.tar.gz")
+archive, = dist.glob("kinolens-*.tar.gz")
 target = dist / (archive.name.removesuffix(".tar.gz") + "-windows.zip")
 with tarfile.open(archive) as src, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
     for item in src:

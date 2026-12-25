@@ -178,7 +178,7 @@ def transcribe(wav: str, model_name: str, device: str, language, duration: float
             msg = str(e)
             raise RuntimeError(
                 f"设备 vulkan 转写失败：{type(e).__name__}: {msg}\n"
-                "  请检查 whisper-cli 与本地 GGML 模型是否就绪（python -c \"from yueying.vulkan import paths; print(paths.describe_layout())\"），"
+                "  请检查 whisper-cli 与本地 GGML 模型是否就绪（python -c \"from kinolens.vulkan import paths; print(paths.describe_layout())\"），"
                 "或改用 --device cpu/auto。"
             ) from e
 
@@ -208,7 +208,7 @@ def _cache_dir(model_name: str) -> str:
 
 
 def prepare_model(model_name: str = "auto", device: str = "auto", log=print) -> dict:
-    """Download (if needed) and load the model once, e.g. for `yueying mcp --setup`.
+    """Download (if needed) and load the model once, e.g. for `kinolens mcp --setup`.
 
     Returns {model, device, compute_type, cache_dir, requested_model}.
     """

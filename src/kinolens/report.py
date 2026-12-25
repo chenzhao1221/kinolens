@@ -170,7 +170,7 @@ def write_all(out_dir: str, meta: dict, segs: list, frames: list, grids: list, t
 
     Manifest keys (0.1.x, untouched): title source duration width height text_source report transcript_srt
     transcript_txt grids frames segments chapters — all paths absolute.
-    Additive since 0.2.0: schema=2, yueying_version, created_at (ISO 8601, local tz), ui_lang, options, out_dir,
+    Additive since 0.2.0: schema=2, kinolens_version, created_at (ISO 8601, local tz), ui_lang, options, out_dir,
     uploader, has_audio (when known), and `notes` (English, only present when a step degraded).
     """
     out_dir = os.path.abspath(out_dir)
@@ -253,7 +253,7 @@ def write_all(out_dir: str, meta: dict, segs: list, frames: list, grids: list, t
         "segments": segs, "chapters": meta.get("chapters") or [],
         # ---- additive since 0.2.0 (cli.py filters these out of the --json stdout line) ----
         "schema": MANIFEST_SCHEMA,
-        "yueying_version": __version__,
+        "kinolens_version": __version__,
         "created_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "ui_lang": ui_lang,
         "options": opts,

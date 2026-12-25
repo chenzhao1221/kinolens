@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from yueying import report
+from kinolens import report
 from . import media, policy
 from .policy import Failure, require, page, number
 
@@ -88,7 +88,7 @@ def manifest(root, source):
 
 def owned(root):
     media.safe(root)
-    marker = root / ".yueying"
+    marker = root / ".kinolens"
     media.safe(marker, True)
     require(marker.read_text() == root.name and str(uuid.UUID(root.name, version=4)) == root.name)
     return marker
@@ -354,7 +354,7 @@ class Manager:
                     j.check()
                     media.safe(self.base)
                     root.mkdir()
-                    (root / ".yueying").write_text(j.id)
+                    (root / ".kinolens").write_text(j.id)
                     try:
                         paths, duration, remux = self.acquire(j, root)
                         break
@@ -475,10 +475,10 @@ class Manager:
             link.active = None
 
     def index(self, j, root):
-        from yueying.mcp_server import Job, build_command
+        from kinolens.mcp_server import Job, build_command
         entry = root / "index"
-        model = os.getenv("YUEYING_MODEL") or "auto"
-        device = os.getenv("YUEYING_DEVICE") or "auto"
+        model = os.getenv("KINOLENS_MODEL") or "auto"
+        device = os.getenv("KINOLENS_DEVICE") or "auto"
         src = str(j.source)
         cmd = build_command(src, entry, model=model)
         if "--local-only" not in cmd:

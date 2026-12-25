@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from yueying.bridge import policy
-from yueying.bridge.policy import Config, GIB, Failure
-from yueying.bridge.preferences import configure
+from kinolens.bridge import policy
+from kinolens.bridge.policy import Config, GIB, Failure
+from kinolens.bridge.preferences import configure
 
 
 @pytest.fixture
@@ -71,10 +71,10 @@ def test_invalid_install_preserves_original(config, tmp_path):
 @pytest.mark.parametrize("custom", [False, True], ids=["all-defaults", "one-sentence"])
 def test_agent_setup_across_processes(tmp_path, custom):
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path), PYTHONUTF8="1")
-    path = tmp_path / ".yueying-bridge" / "config.json"
+    path = tmp_path / ".kinolens-bridge" / "config.json"
 
     def run(*args):
-        out = subprocess.check_output([sys.executable, "-m", "yueying", "config", *args], env=env)
+        out = subprocess.check_output([sys.executable, "-m", "kinolens", "config", *args], env=env)
         return json.loads(out)
 
     assert Path(run("show")["config"]) == path and not path.exists()
@@ -91,8 +91,8 @@ def test_agent_setup_across_processes(tmp_path, custom):
     saved = run("setup", *answer)
     assert saved["setup_complete"] and saved["media_ttl"] == 1800 and not saved["allow_media_export"]
     assert saved["understanding"] == ("native" if custom else "auto")
-    subprocess.run([sys.executable, "-m", "yueying", "--install-skill"], env=env, check=True)
-    assert (tmp_path / ".claude/skills/yueying/SKILL.md").is_file()
+    subprocess.run([sys.executable, "-m", "kinolens", "--install-skill"], env=env, check=True)
+    assert (tmp_path / ".claude/skills/kinolens/SKILL.md").is_file()
     assert saved["cloud_video_policy"] == ("never" if custom else "ask_first")
     assert saved["ttl"] == (864000 if custom else 2592000) and saved["capacity"] == (8 if custom else 20) * GIB
     assert saved["workspace"] == (str(tmp_path / "我的 工作区") if custom else prompt["workspace"])

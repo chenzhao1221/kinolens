@@ -1,17 +1,17 @@
-# 阅影 Yueying
+# KinoLens（影镜）
 
 把视频变成带时间戳的文字稿，按秒查看画面。可在命令行直接使用，也可以接入支持 MCP 的 AI 客户端。字幕优先，没有字幕时在本机转写。
 
-**这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。原作者为 [vsh5dvsch7-png](https://github.com/vsh5dvsch7-png)，沿用 [MIT 许可证](LICENSE) 和 [第三方声明](NOTICE)。
+**这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。上游项目的致谢与 [MIT 许可证](LICENSE)、[第三方声明](NOTICE) 均已保留。
 
-[English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [偏好与权限](docs/05-skill-preferences.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md)
+[English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md)
 
 ## 第一次使用
 
 **Windows** 安装 64 位 Python 3.10 或以上版本，解压全部文件，双击 `install.cmd`。脚本会建立独立环境，检测 NVIDIA 显卡，安装 Claude Code 技能，准备模型并打印 MCP 配置。首次需要联网。安装后打开 PowerShell 试一次，把视频路径改成自己的文件。
 
 ~~~powershell
-& "$env:LOCALAPPDATA\yueying\bin\yueying.cmd" "视频.mp4" --profile full
+& "$env:LOCALAPPDATA\kinolens\bin\kinolens.cmd" "视频.mp4" --profile full
 ~~~
 
 **手动安装** 在项目根目录打开终端，推荐 Python 3.12。以下各行在同一环境执行。
@@ -20,8 +20,8 @@
 # Windows PowerShell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\yueying.exe mcp --setup
-.\.venv\Scripts\yueying.exe "视频.mp4" --profile full
+.\.venv\Scripts\kinolens.exe mcp --setup
+.\.venv\Scripts\kinolens.exe "视频.mp4" --profile full
 ~~~
 
 ~~~sh
@@ -29,8 +29,8 @@ python -m venv .venv
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-yueying mcp --setup
-yueying "video.mp4" --profile full
+kinolens mcp --setup
+kinolens "video.mp4" --profile full
 ~~~
 
 已有 wheel 时，将 `pip install .` 中的点换成 wheel 文件路径。下文的短命令假设已经激活环境，或将命令换成上面相应的完整路径。
@@ -43,42 +43,42 @@ yueying "video.mp4" --profile full
 |---|---|---|
 | 纯 CPU 或不确定 | `python -m pip install .` | `--device cpu` |
 | NVIDIA 显卡（CUDA） | `python -m pip install ".[cuda]"`，需要可用的显卡驱动 | `--device cuda` |
-| AMD 等支持 Vulkan 的显卡（Windows x64） | 先装基础包，再执行 `python -m yueying.vulkan.backend --install-bin --install-model large-v3-turbo` | `--device vulkan` |
+| AMD 等支持 Vulkan 的显卡（Windows x64） | 先装基础包，再执行 `python -m kinolens.vulkan.backend --install-bin --install-model large-v3-turbo` | `--device vulkan` |
 
 默认 `auto` 优先使用已安装的 Vulkan 运行时，失败后尝试 CUDA 或 CPU。显式指定设备时不会换用其他设备。模型默认也为 `auto`，CPU 选 small（约 480 MB），CUDA 选 large-v3-turbo（约 1.6 GB），Vulkan 优先复用已有 GGML 模型，没有时下载 small。先试用可加 `--model tiny`。
 
-Vulkan 预编译包来自 [yueying-vulkan](https://github.com/chenzhao1221/yueying-vulkan/releases)，仅支持 Windows x64。其他平台可以自行准备本机可执行的 whisper-cli。已有安装可设置 `YUEYING_VULKAN_BIN` 指向程序目录、`YUEYING_VULKAN_MODELS` 指向 GGML 目录。默认目录为 `~/.yueying-vulkan/bin` 和 `~/.yueying-vulkan/models`。
+Vulkan 后端及预编译包适配自上游项目（致谢与许可证见 [NOTICE](NOTICE)），仅支持 Windows x64。其他平台可以自行准备本机可执行的 whisper-cli。已有安装可设置 `KINOLENS_VULKAN_BIN` 指向程序目录、`KINOLENS_VULKAN_MODELS` 指向 GGML 目录。默认目录为 `~/.kinolens-vulkan/bin` 和 `~/.kinolens-vulkan/models`。
 
 ## 怎么拿到结果
 
-- `yueying "视频.mp4"` 默认使用 `lean`，将文字与时间戳写入 `./yueying_out/<视频名>/manifest.json`。可以直接打开该文件查看。
-- `yueying "视频.mp4" --profile full` 另存 `report.md`、`transcript.txt`、`transcript.srt`，并为有画面的视频生成关键帧和九宫格。
-- `yueying "视频页面网址" --profile full` 用 yt-dlp 获取有权处理的视频。默认处理后删除下载的原片，`--keep` 可保留。平台支持情况会变化。
-- `yueying "视频.mp4" --no-asr --profile full` 跳过语音识别。`--force-asr` 则忽略现有字幕重新识别。
+- `kinolens "视频.mp4"` 默认使用 `lean`，将文字与时间戳写入 `./kinolens_out/<视频名>/manifest.json`。可以直接打开该文件查看。
+- `kinolens "视频.mp4" --profile full` 另存 `report.md`、`transcript.txt`、`transcript.srt`，并为有画面的视频生成关键帧和九宫格。
+- `kinolens "视频页面网址" --profile full` 用 yt-dlp 获取有权处理的视频。默认处理后删除下载的原片，`--keep` 可保留。平台支持情况会变化。
+- `kinolens "视频.mp4" --no-asr --profile full` 跳过语音识别。`--force-asr` 则忽略现有字幕重新识别。
 
 ## 接入 AI 客户端
 
-将 `yueying mcp --setup` 打印的本机绝对路径配置粘贴到客户端并重启。`server.json` 和 `.mcp.json` 是命令已在 PATH 时的本地示例。普通模式默认结果目录为 `~/yueying_out`。让 AI 调用 `watch_video`，按需用 `get_frame_at` 看指定秒数。想要整套报告和九宫格，请指定 `mode="full"`。只允许本地文件可使用 `yueying mcp --local-only`。
+将 `kinolens mcp --setup` 打印的本机绝对路径配置粘贴到客户端并重启。`server.json` 和 `.mcp.json` 是命令已在 PATH 时的本地示例。普通模式默认结果目录为 `~/kinolens_out`。让 AI 调用 `watch_video`，按需用 `get_frame_at` 看指定秒数。想要整套报告和九宫格，请指定 `mode="full"`。只允许本地文件可使用 `kinolens mcp --local-only`。
 
 需要复用已登录的 Edge 或 Chrome 时，在 Windows 按[浏览器手册](docs/browser-bridge.md)加载扩展。每个浏览器可独立运行一个 MCP，使用各自的工作区和偏好。普通模式无需扩展。
 
 ## English quick start
 
-Use this local source tree or its wheel, with Python 3.10+ in a virtual environment. Run `python -m pip install .`, then `yueying mcp --setup`. On Windows you can also run `install.cmd` from the extracted folder. Use the absolute command printed by setup in your MCP client.
+Use this local source tree or its wheel, with Python 3.10+ in a virtual environment. Run `python -m pip install .`, then `kinolens mcp --setup`. On Windows you can also run `install.cmd` from the extracted folder. Use the absolute command printed by setup in your MCP client.
 
-`yueying "video.mp4" --profile full` writes a report, subtitles, keyframes and contact sheets. The default `lean` profile writes only `manifest.json`. CPU transcription, URL downloads and FFmpeg are included. Use `python -m pip install ".[cuda]"` for NVIDIA or `python -m yueying.vulkan.backend --install-bin --install-model large-v3-turbo` for a Vulkan GPU on Windows x64. Use `auto` for device fallback. For the Windows browser bridge, see [setup instructions](docs/browser-bridge.md).
+`kinolens "video.mp4" --profile full` writes a report, subtitles, keyframes and contact sheets. The default `lean` profile writes only `manifest.json`. CPU transcription, URL downloads and FFmpeg are included. Use `python -m pip install ".[cuda]"` for NVIDIA or `python -m kinolens.vulkan.backend --install-bin --install-model large-v3-turbo` for a Vulkan GPU on Windows x64. Use `auto` for device fallback. For the Windows browser bridge, see [setup instructions](docs/browser-bridge.md).
 
 ### Docker
 
 ```bash
-docker build -t yueying .
-docker run --rm -i -v yueying-data:/data -v "$PWD/videos:/videos:ro" yueying
+docker build -t kinolens .
+docker run --rm -i -v kinolens-data:/data -v "$PWD/videos:/videos:ro" kinolens
 ```
 
 The image is CPU-only (containers get no GPU by default), so it defaults to the `small` model.
 Mount your videos read-only and give the tools container paths (`/videos/lesson.mp4`); results and
 the downloaded Whisper weights live in the `/data` volume. In a client config the `command` is
-`docker` and `args` are `["run", "--rm", "-i", "-v", "yueying-data:/data", "-v", "/your/videos:/videos:ro", "yueying"]`.
+`docker` and `args` are `["run", "--rm", "-i", "-v", "kinolens-data:/data", "-v", "/your/videos:/videos:ro", "kinolens"]`.
 
 ## Tools
 
@@ -106,20 +106,20 @@ Processing can take minutes, and most hosts cap a tool call at about a minute. S
 
 Progress notifications are sent every 1.5 s for hosts that display them. One video is processed at a time per server; extra requests queue.
 
-**First run:** the first speech recognition downloads a Whisper model once (~480 MB `small` on CPU, ~1.6 GB `large-v3-turbo` on GPU). `yueying mcp --setup` does this ahead of time; otherwise the `RUNNING` line says "first run downloads ~… this can take several minutes".
+**First run:** the first speech recognition downloads a Whisper model once (~480 MB `small` on CPU, ~1.6 GB `large-v3-turbo` on GPU). `kinolens mcp --setup` does this ahead of time; otherwise the `RUNNING` line says "first run downloads ~… this can take several minutes".
 
 ## Environment
 
 | Environment variable | Meaning | Default |
 |---|---|---|
-| `YUEYING_OUT_DIR` | root folder for results (absolute, `~` ok) | `~/yueying_out` |
-| `YUEYING_MODEL` | default for the `model` parameter | `auto` |
-| `YUEYING_DEVICE` | `auto` / `cuda` / `vulkan` / `cpu` | `auto` |
-| `YUEYING_LANG` | language of report.md written by the server (`en`/`zh`) | `en` |
-| `YUEYING_COOKIES_FROM_BROWSER` | default browser for cookies (`chrome`, `edge`, `firefox`, …) | unset |
-| `YUEYING_KEEP_SOURCE` | `1` keeps the downloaded ≤720p source in `_download/` (enables exact-moment frames for URLs) | unset |
-| `YUEYING_MAX_JOBS` | pipelines running at once per server | `1` |
-| `YUEYING_JOB_TIMEOUT` | hard limit per video, seconds | `7200` |
+| `KINOLENS_OUT_DIR` | root folder for results (absolute, `~` ok) | `~/kinolens_out` |
+| `KINOLENS_MODEL` | default for the `model` parameter | `auto` |
+| `KINOLENS_DEVICE` | `auto` / `cuda` / `vulkan` / `cpu` | `auto` |
+| `KINOLENS_LANG` | language of report.md written by the server (`en`/`zh`) | `en` |
+| `KINOLENS_COOKIES_FROM_BROWSER` | default browser for cookies (`chrome`, `edge`, `firefox`, …) | unset |
+| `KINOLENS_KEEP_SOURCE` | `1` keeps the downloaded ≤720p source in `_download/` (enables exact-moment frames for URLs) | unset |
+| `KINOLENS_MAX_JOBS` | pipelines running at once per server | `1` |
+| `KINOLENS_JOB_TIMEOUT` | hard limit per video, seconds | `7200` |
 | `HF_HOME` | Hugging Face cache (Whisper weights live here) | HF default |
 | `HF_ENDPOINT` | mirror, e.g. `https://hf-mirror.com` | huggingface.co |
 | `PYTHONUTF8` | set to `1` on Windows to avoid mojibake | — |
@@ -141,17 +141,17 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 | `--keep` | keep the downloaded source video |
 | `--ui-lang en` | language of report.md headings and labels: `zh` (default) or `en` |
 | `--json` | print one line of manifest JSON at the end (for scripts) |
-| `--install-skill` | install the agent skill into `~/.claude/skills/yueying` |
+| `--install-skill` | install the agent skill into `~/.claude/skills/kinolens` |
 | `mcp` | run the MCP server (`mcp --setup`, `mcp --check`, `mcp --version`) |
 
 ## 隐私与排错
 
 模型下载、在线视频和选装的 Vulkan 运行时需要联网。MCP 客户端可能将返回的文字和图片发给所选模型。浏览器原片默认保留 30 分钟，结果默认保留 30 天。详见[隐私说明](docs/privacy.md)。
 
-- 模型下载失败时检查网络和存储空间，重新运行 `yueying mcp --setup`。已缓存的模型可以离线使用。
-- GPU 初始化失败时先用 `--device cpu --model small` 验证本地视频。MCP 中设置 `YUEYING_DEVICE=cpu` 和 `YUEYING_MODEL=small`。
+- 模型下载失败时检查网络和存储空间，重新运行 `kinolens mcp --setup`。已缓存的模型可以离线使用。
+- GPU 初始化失败时先用 `--device cpu --model small` 验证本地视频。MCP 中设置 `KINOLENS_DEVICE=cpu` 和 `KINOLENS_MODEL=small`。
 - 普通链接下载失败时，确认网站支持和访问权限，再在同一环境运行 `python -m pip install -U yt-dlp`。
-- 浏览器模式请运行 `yueying-bridge Check`，Chrome 加 `-Browser Chrome`。参见[常见错误](docs/browser-bridge.md)。
+- 浏览器模式请运行 `kinolens-bridge Check`，Chrome 加 `-Browser Chrome`。参见[常见错误](docs/browser-bridge.md)。
 
 ## Credits
 
