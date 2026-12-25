@@ -60,7 +60,15 @@ class Task:
     reuse_transcript_from: str | None = None
     frames: dict = field(default_factory=dict)
     frame_lock: threading.Lock = field(default_factory=threading.Lock)
+    leases: dict = field(default_factory=dict)
     page_id: str = ""
+
+    def has_active_leases(self, now=None):
+        now = time.time() if now is None else now
+        expired = [k for k, exp in self.leases.items() if exp <= now]
+        for k in expired:
+            del self.leases[k]
+        return bool(self.leases)
 
     def media_available(self):
         return (self.state == "READY" and self.source is not None and self.media_expires_at is not None
@@ -225,6 +233,51 @@ def clean(root):
         root.rmdir()
 
 
+def _task_satisfies(j, req_mode, req_quality, *, explicit_video=False):
+    """Return True if Task j (READY or in-flight) satisfies requested media_mode and quality.
+
+    - Downward compatibility: higher-resolution video satisfies lower-resolution requests;
+      full video satisfies text_only / audio_only requests.
+    - Upward incompatibility: text_only/audio_only (not_fetched) or lower-res video does NOT
+      satisfy full/video_only or higher-resolution requests.
+    - Expired media never satisfies an explicit video/quality/refresh request; plain default
+      watch(url) may still return an expired full-video analysis (whose status clearly marks
+      media_available=False, media_state="expired") so transcript/cached frames remain readable.
+    """
+    if req_mode in ("text_only", "audio_only"):
+        if j.state == "READY":
+            return True
+        return j.media_mode != "video_only" or j.reuse_transcript_from is not None
+
+    # req_mode in ("full", "video_only")
+    need_h = policy.quality_min_height(req_quality)
+    if j.state == "READY":
+        # A text_only / audio_only job never fetched video and cannot satisfy a full-video request.
+        if j.media_state == "not_fetched" or j.source is None:
+            return False
+        if not j.media_available():
+            if explicit_video:
+                return False
+            # Plain default watch(url) keeps backward-compatible access to expired analysis
+            # (transcript + cached frames) while status/get_frames enforce MEDIA_EXPIRED.
+            return policy.quality_min_height(j.quality) >= need_h
+        w = int(j.info.get("width") or 0)
+        h = int(j.info.get("height") or 0)
+        short_edge = min(w, h)
+        if short_edge > 0:
+            if short_edge >= need_h:
+                return True
+            # Native source may be smaller than the requested quality tier; avoid re-fetching
+            # when the cached task already requested an equal or higher quality tier.
+            return policy.quality_min_height(j.quality) >= need_h
+        return policy.quality_min_height(j.quality) >= need_h
+
+    # In-flight task: must be acquiring video at >= requested quality tier.
+    if j.media_mode not in ("full", "video_only"):
+        return False
+    return policy.quality_min_height(j.quality) >= need_h
+
+
 class Manager:
     def __init__(self, cfg, link, cid_resolver=None):
         self.cfg, self.link, self.cid_resolver = cfg, link, cid_resolver
@@ -233,6 +286,7 @@ class Manager:
         media.safe(self.base)
         self.lock = threading.RLock()
         self.tasks = {}
+        self.pending_order = []
         self.queue = queue.Queue()
         self._restore()
         self.worker = threading.Thread(target=self._worker, daemon=True)
@@ -271,6 +325,8 @@ class Manager:
                         "available" if (j.media_expires_at is not None and time.time() < j.media_expires_at) else "expired"
                     )
                 j.page_id = d.get("page_id", "")
+                j.media_mode = d.get("media_mode") or ("text_only" if source is None else "full")
+                j.quality = (d.get("quality") or "standard").lower()
                 j.frames = d.get("frames", {})
                 require(isinstance(j.frames, dict))
                 # A crash may leave a JPEG before its ready.json replacement.
@@ -291,7 +347,7 @@ class Manager:
             now = time.time()
             # Free expired inputs before evicting any analysis for capacity.
             for j in self.tasks.values():
-                if j.state != "READY" or j.readers or j.source is None or j.media_expires_at is None:
+                if j.state != "READY" or j.readers or j.has_active_leases(now) or j.source is None or j.media_expires_at is None:
                     continue
                 if now < j.media_expires_at and os.path.lexists(j.source):
                     continue
@@ -307,7 +363,7 @@ class Manager:
                 j.size = self._size(j)
             total = sum(j.size for j in self.tasks.values())
             for j in sorted(self.tasks.values(), key=lambda x: x.used):
-                if j.state not in FINAL or j.readers:
+                if j.state not in FINAL or j.readers or j.has_active_leases(now):
                     continue
                 if now - j.used < self.cfg.ttl and total + reserve <= self.cfg.capacity:
                     continue
@@ -359,23 +415,39 @@ class Manager:
                             clean(self.base / j.id)
                         del self.tasks[j.id]
                     continue
+                satisfies = _task_satisfies(j, req_mode, req_quality, explicit_video=bool(refresh_media or media_mode in ('full', 'video_only') or quality is not None))
                 if refresh_media and j.state == "READY" and not j.media_available():
                     if reusable_transcript is None or j.used > reusable_transcript.used:
                         reusable_transcript = j
                     continue
+                if not satisfies:
+                    if j.state == "READY":
+                        if reusable_transcript is None or j.used > reusable_transcript.used:
+                            reusable_transcript = j
+                    # Never interrupt an incompatible in-flight task (e.g. text_only or 360p);
+                    # let it finish and queue the upgrade cleanly behind it.
+                    continue
                 matches.append(j)
             if matches:
-                # Prefer a usable original, then an existing analysis over an in-flight refresh.
-                j = max(matches, key=lambda t: (t.media_available(), t.state == "READY", t.used))
+                # Prefer a usable original, then higher resolution, then READY over in-flight.
+                j = max(
+                    matches,
+                    key=lambda t: (
+                        t.media_available(),
+                        t.state == "READY",
+                        min(int(t.info.get("width") or 0), int(t.info.get("height") or 0)),
+                        t.used,
+                    ),
+                )
                 self._touch(j)
                 return j.brief()
             require(self.link.online.is_set(), "BRIDGE_OFFLINE")
-            # For Bilibili refresh/on-demand video fetch with an existing transcript, only fetch video track!
+            # Reuse verified transcript on refresh or quality/mode upgrade without re-ASR.
             effective_mode = req_mode
             reuse_id = None
-            if refresh_media and reusable_transcript is not None:
+            if reusable_transcript is not None and req_mode in ("full", "video_only"):
                 reuse_id = reusable_transcript.id
-                if key and key.startswith("bili:") and media_mode is None:
+                if key and key.startswith("bili:") and media_mode in (None, "full"):
                     effective_mode = "video_only"
             j = Task(
                 str(uuid.uuid4()), canonical, key, page_id=page_id,
@@ -384,6 +456,7 @@ class Manager:
                 media_state="refreshing" if reuse_id else "pending",
             )
             self.tasks[j.id] = j
+            self.pending_order.append(j.id)
             result = j.brief()
             self.queue.put(j)
             return result
@@ -404,6 +477,7 @@ class Manager:
             key=j.key, title=j.title, cid=j.cid, info=j.info,
             name=j.source.name if j.source is not None else None,
             media_expires_at=expiry, media_state=j.media_state,
+            media_mode=j.media_mode, quality=j.quality,
             frames=frames, page_id=j.page_id,
         )
         payload = json.dumps(data, ensure_ascii=False).encode("utf8")
@@ -448,9 +522,38 @@ class Manager:
             with self.lock:
                 j.readers -= 1
 
+    def acquire_read_lease(self, jid, ttl=30.0):
+        with self.lock:
+            j = self.lookup(jid)
+            require(j.state == "READY", "NOT_READY")
+            lease_id = str(uuid.uuid4())
+            j.leases[lease_id] = time.time() + max(1.0, float(ttl))
+            return lease_id
+
+    def release_read_lease(self, jid, lease_id):
+        with self.lock:
+            j = self.tasks.get(jid)
+            if j is not None:
+                j.leases.pop(lease_id, None)
+
+    def queue_stats(self):
+        with self.lock:
+            queued = sum(1 for t in self.tasks.values() if t.state == "QUEUED" and not t.cancel.is_set())
+            running = sum(1 for t in self.tasks.values() if t.state not in FINAL and t.state != "QUEUED")
+            return {"queued": queued, "running": running}
+
     def status(self, jid):
         with self.lock:
             j = self.lookup(jid)
+            queued_ids = [tid for tid in self.pending_order
+                          if tid in self.tasks and self.tasks[tid].state == "QUEUED" and not self.tasks[tid].cancel.is_set()]
+            self.pending_order = queued_ids
+            if j.state == "QUEUED" and j.id in queued_ids:
+                queue_position = queued_ids.index(j.id) + 1
+            elif j.state not in FINAL:
+                queue_position = 0
+            else:
+                queue_position = None
             available = j.media_available()
             if j.state == "READY":
                 media_state = "available" if available else (
@@ -470,6 +573,8 @@ class Manager:
                 has_cached_frames=bool(j.frames),
                 transcript_available=False,
                 requires_media_reauthorization=(media_state == "expired"),
+                queue_position=queue_position,
+                queued_count=len(queued_ids),
             )
             if j.state == "READY":
                 m = manifest(self.base / jid, j.source)
@@ -492,6 +597,8 @@ class Manager:
                 j.cancel.set()
                 if j.state == "QUEUED":
                     j.state, j.error = "CANCELED", Failure("CANCELED").public()
+                    if j.id in self.pending_order:
+                        self.pending_order.remove(j.id)
             return j.brief()
 
     def shutdown(self):
@@ -505,15 +612,34 @@ class Manager:
 
     def _try_reuse_transcript(self, j, root):
         """Reuse an already-verified transcript from a prior job for the same work/CID, skipping ASR."""
-        if not j.reuse_transcript_from:
-            return False
         with self.lock:
-            prev = self.tasks.get(j.reuse_transcript_from)
-            if not prev or prev.state != "READY":
-                return False
-            if j.key and prev.key != j.key:
-                return False
-            if j.key and j.key.startswith("bili:") and prev.cid and j.cid and str(prev.cid) != str(j.cid):
+            candidates = []
+            if j.reuse_transcript_from:
+                p = self.tasks.get(j.reuse_transcript_from)
+                if p is not None:
+                    candidates.append(p)
+            for t in sorted(self.tasks.values(), key=lambda x: x.used, reverse=True):
+                if t.id == j.id or t.state != "READY" or t in candidates:
+                    continue
+                if j.key:
+                    if t.key != j.key:
+                        continue
+                elif j.page_id and t.page_id != j.page_id:
+                    continue
+                else:
+                    continue
+                candidates.append(t)
+            prev = None
+            for cand in candidates:
+                if cand.state != "READY":
+                    continue
+                if j.key and cand.key != j.key:
+                    continue
+                if j.key and j.key.startswith("bili:") and cand.cid and j.cid and str(cand.cid) != str(j.cid):
+                    continue
+                prev = cand
+                break
+            if prev is None:
                 return False
             prev_root = self.base / prev.id
             prev_source = prev.source
@@ -540,6 +666,8 @@ class Manager:
             if j is None:
                 return
             with self.lock:
+                if j.id in self.pending_order:
+                    self.pending_order.remove(j.id)
                 if j.cancel.is_set():
                     continue
                 j.state = "OPENING_TAB"

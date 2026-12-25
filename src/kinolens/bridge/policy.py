@@ -12,6 +12,25 @@ MODES = ("auto", "local", "native")
 CLOUD = ("ask_first", "always", "ask_each", "never")
 MEDIA_MODES = ("full", "text_only", "audio_only", "video_only")
 QUALITIES = ("auto", "standard", "ocr", "screen", "tutorial", "high", "detail", "low", "360p", "480p", "720p", "1080p", "4k")
+QUALITY_HEIGHTS = {
+    "low": 360,
+    "360p": 360,
+    "480p": 480,
+    "standard": 480,
+    "auto": 480,
+    "720p": 720,
+    "ocr": 720,
+    "screen": 720,
+    "tutorial": 720,
+    "1080p": 1080,
+    "high": 1080,
+    "detail": 1080,
+    "4k": 2160,
+}
+
+
+def quality_min_height(quality):
+    return QUALITY_HEIGHTS.get((quality or "standard").lower(), 480)
 CONFIG = Path.home() / ".kinolens-bridge" / "config.json"
 
 
@@ -33,6 +52,10 @@ MESSAGES = {
     "BRIDGE_BUSY": "已有 KinoLens MCP 实例占用桥接管道，但无法确认浏览器连接；请检查该实例或稍后重试。",
     "BRIDGE_PERMISSION": "当前用户无法创建或访问桥接管道，请检查本机权限和管道访问控制。",
     "BRIDGE_PIPE_ERROR": "创建或访问本机桥接管道时发生系统错误，请稍后重试。",
+    "BRIDGE_LEGACY_CONFLICT": "检测到旧版独占式 KinoLens MCP 实例正在占用主桥接管道，无法共享连接。请升级并重启该旧版客户端，本工具不会自动结束用户进程。",
+    "BROKER_PROTOCOL_MISMATCH": "本地共享 Broker 协议版本不兼容，请关闭或升级旧客户端，待 Broker 空闲退出后重试。",
+    "BROKER_CONFIG_MISMATCH": "本地共享 Broker 的配置与当前配置不一致，请关闭当前连接并等待 Broker 空闲退出，或重启后重试。",
+    "BROKER_START_FAILED": "无法自动启动本地共享 Broker，请检查本机权限和 Python 环境后重试。",
     "AMBIGUOUS_MEDIA": "无法确认当前作品或音视频轨归属。",
     "FAILED_SNIFF_TIMEOUT": "未找到目标媒体，请检查后台播放权限。",
     "UNSUPPORTED_STREAM_TYPE": "不支持这种播放清单、加密或直播。",
