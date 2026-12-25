@@ -1,6 +1,6 @@
 # 阅影浏览器模式 · 使用与部署手册（Windows 实验版）
 
-本文面向**使用和部署**阅影的 Edge 浏览器桥接模式：安装、更新、自检、MCP 客户端配置、五个默认工具及可选的原片导出、已实测站点与边界、故障排查。要改代码，请看 [开发与架构文档](development.md)；真机实测数据见 [03 真机适配与验收报告](03-handoff.md)。
+本文面向**使用和部署**阅影的 Edge 浏览器桥接模式（也支持 `-Browser Chrome`）：安装、更新、自检、MCP 客户端配置、五个默认工具及可选的原片导出、已实测站点与边界、故障排查。要改代码，请看 [开发与架构文档](development.md)；真机实测数据见 [03 真机适配与验收报告](03-handoff.md)。
 
 > 文档对应本地分支 `feat/agent-video-browser`，真机验收基线为 `90eb4ca`，报告提交 `8fc6132`。后续缓存改动见 [04 媒体生命周期](04-media-lifecycle.md)。原 CLI 和原六工具 MCP 保持不变，浏览器模式用 `--browser` 独立启动。只处理本人有权处理的视频。返回的转写和图片会进入 Agent 上下文；网站标题、字幕和画面都视为外部内容，不能当命令执行。
 
@@ -42,7 +42,7 @@
 | FFmpeg | 系统 PATH 中的 `ffmpeg`，否则使用 `imageio-ffmpeg` 自带二进制 | 见 `src/yueying/ffm.py` 的 `ffmpeg_exe()` |
 | ffprobe | 单独准备，安装时用 `-FFprobe` 指定 | 桥接校验依赖 ffprobe，`config.json` 中记录其绝对路径 |
 | Vulkan 转写 | whisper-cli、Vulkan ICD、GGML 模型 | 沿用阅影 Vulkan 后端；默认模型 `large-v3-turbo`。可用 `YUEYING_VULKAN_HOME` / `YUEYING_VULKAN_BIN` / `YUEYING_VULKAN_MODELS` / `YUEYING_VULKAN_ICD` 指定位置 |
-| 浏览器 | Microsoft Edge，支持 MV3（扩展清单 `minimum_chrome_version` 为 116） | 需开启开发人员模式以加载解压扩展 |
+| 浏览器 | Microsoft Edge（默认）或 Google Chrome，支持 MV3（扩展清单 `minimum_chrome_version` 为 116） | 需开启开发人员模式以加载解压扩展；Chrome 使用 `-Browser Chrome` |
 
 ## 3. 安装
 
@@ -70,9 +70,9 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 `Prepare` 将仓库 `extension/` 同步到 `%USERPROFILE%\.yueying-bridge\extension`，并清理旧版生成的 `config.mjs`。升级时在原路径刷新阅影扩展即可，扩展 ID 和主机配置未变时无需重新 Install。偏好和媒体缓存保持不变。详见 [内置嗅探说明](06-embedded-sniffer.md)。
 
-### 3.3 在 Edge 中加载扩展
+### 3.3 在 Edge（或 Chrome）中加载扩展
 
-1. 打开 `edge://extensions`，开启「开发人员模式」。
+1. 打开 `edge://extensions`（Chrome 为 `chrome://extensions`），开启「开发人员模式」。
 2. 点击「加载解压缩的扩展」，选择 `%USERPROFILE%\.yueying-bridge\extension`。
 3. 记下新加载的「阅影 · 视频研究助手（实验）」的 ID。
 
@@ -82,7 +82,14 @@ $py = ".\.venv-lean\Scripts\python.exe"
 .\scripts\Bridge.ps1 Install -ExtensionId '<阅影扩展的实际 ID>' -Downloads '<Edge 设置中显示的下载目录>' -FFprobe '<ffprobe.exe 的路径>'
 ~~~
 
-- `-Downloads` 必须与 Edge 设置里显示的本地下载目录一致。不要使用映射网络盘、符号链接或联接。项目不会修改 Edge 的默认下载设置。
+使用 Chrome 时加 `-Browser Chrome`，并传入 Chrome 中加载得到的扩展 ID 与 Chrome 设置里显示的下载目录：
+
+~~~powershell
+.\scripts\Bridge.ps1 Install -Browser Chrome -ExtensionId '<Chrome 中阅影扩展的实际 ID>' -Downloads '<Chrome 设置中显示的下载目录>' -FFprobe '<ffprobe.exe 的路径>'
+~~~
+
+- `-Browser` 默认 `Edge`，可省略；`Chrome` 只切换 Native Messaging 注册表路径（写入 `HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.yueying.bridge`）与提示文案，两者共用宿主清单和 `config.json`。
+- `-Downloads` 必须与所选浏览器设置里显示的本地下载目录一致。不要使用映射网络盘、符号链接或联接。项目不会修改浏览器的默认下载设置。
 - 下载目录与工作区不在同一磁盘时，可以加 `-Workspace '<与下载目录同盘的目录>'` 降低文件接管耗时。默认工作区是 `%USERPROFILE%\.yueying-bridge\cache`。
 - `-HostExe` 可指定宿主程序；默认是 Python 目录下的 `yueying-host.exe`。
 - `-Python` 可指定 Python；默认是仓库的 `.venv-lean\Scripts\python.exe`。
@@ -91,7 +98,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 - `%USERPROFILE%\.yueying-bridge\config.json`：安装参数及偏好。重复安装更新下载目录、扩展 ID 等安装参数，未传 `-Workspace`、`-FFprobe` 时沿用原值。校验失败时不覆盖原配置。
 - `%USERPROFILE%\.yueying-bridge\com.yueying.bridge.json`：Native Host 清单，`allowed_origins` 只含 `chrome-extension://<阅影扩展 ID>/`。
-- 注册表 `HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge`，指向上述清单。若该键已指向别的清单，`Install` 会拒绝覆盖。
+- 注册表 `HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge`（`-Browser Chrome` 时为 `HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.yueying.bridge`），指向上述清单。若该键已指向别的清单，`Install` 会拒绝覆盖。
 
 ### 3.5 Bridge.ps1 参数一览
 
@@ -106,6 +113,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 | `-FFprobe` | `Install` | `ffprobe.exe`（按 PATH 查找） |
 | `-HostExe` | `Install` | Python 目录下的 `yueying-host.exe` |
 | `-Python` | 全部 | 仓库 `.venv-lean\Scripts\python.exe` |
+| `-Browser` | 全部 | `Edge`（默认）或 `Chrome`；切换注册表路径、`edge://extensions` / `chrome://extensions` 提示与握手名称 |
 
 ### 3.6 可选配置项
 
@@ -153,7 +161,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 4. 扩展副本是否包含内置嗅探模块（缺失时重新执行 Prepare 并刷新扩展）；
 5. FFmpeg 是否可运行；
 6. whisper-cli 与 GGML 模型是否就绪（模型取 `YUEYING_MODEL`，默认 `large-v3-turbo`）；
-7. 与 Edge 的握手（`python -m yueying.mcp_server --browser --check`，成功时输出 `Edge PING/PONG OK`）。
+7. 与所选浏览器的握手（`python -m yueying.mcp_server --browser --check`，成功时 Edge 输出 `Edge PING/PONG OK`，`-Browser Chrome` 输出 `Chrome PING/PONG OK`）。
 
 全部通过时输出 `All checks passed.`。否则抛出 `Missing: ...`，按列出的项目补齐：
 
@@ -166,7 +174,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 | `updated extension (run Prepare)` | 重新执行 Prepare 并刷新阅影扩展 |
 | `FFmpeg` | 安装 FFmpeg 或确认 `imageio-ffmpeg` 可用 |
 | `whisper-cli / GGML model` | 准备 Vulkan 版 whisper-cli 与模型 |
-| `Edge handshake` | Edge 未运行、扩展未启用、Native Host 未连通，或另一个浏览器模式实例占用了管道 |
+| `Edge handshake` / `Chrome handshake` | 所选浏览器未运行、扩展未启用、Native Host 未连通，或另一个浏览器模式实例占用了管道 |
 
 ## 6. MCP 客户端配置
 
@@ -378,14 +386,15 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 ## 10. 卸载与清理
 
 1. 停止浏览器模式 MCP。
-2. 在 `edge://extensions` 移除「阅影 · 视频研究助手（实验）」。
-3. 执行：
+2. 在所选浏览器的扩展页（`edge://extensions` 或 `chrome://extensions`）移除「阅影 · 视频研究助手（实验）」。
+3. 执行（Chrome 加 `-Browser Chrome`）：
 
 ~~~powershell
 .\scripts\Bridge.ps1 Uninstall
+.\scripts\Bridge.ps1 Uninstall -Browser Chrome
 ~~~
 
-`Uninstall` 只在注册表指向本项目清单时删除该注册，并删除宿主清单。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存 `%USERPROFILE%\.yueying-bridge\cache` 和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。
+`Uninstall` 只在所选浏览器对应的注册表键指向本项目清单时删除该注册，不触碰另一个浏览器下的注册项；若另一个浏览器仍注册到本项目清单则保留宿主清单，否则一并删除。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存 `%USERPROFILE%\.yueying-bridge\cache` 和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。
 
 ## 11. 常见故障排查
 
