@@ -273,7 +273,7 @@ flowchart LR
 
 ~~~powershell
 node --test tests/sniffer.test.mjs tests/extension.test.mjs
-& .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short
+& .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short  # 含 tests/test_phase08_performance.py
 .\scripts\Bridge.ps1 Check
 .\scripts\Bridge.ps1 Check -Browser Chrome   # 仅只读检查 Chrome 注册项与握手，不执行 Install/Uninstall
 ~~~
@@ -307,3 +307,4 @@ node --test tests/sniffer.test.mjs tests/extension.test.mjs
 - 只做本地提交，不向任何远端推送代码、Cookie 或私有素材。
 - 不在仓库提交账号、Cookie、完整请求头或私密视频。
 - 无法唯一确认作品或轨道时宁可失败，不做猜测。
+

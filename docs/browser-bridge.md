@@ -323,6 +323,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `INTERRUPTED_BROWSER_CLOSED` | 浏览器或 Native Host 连接中断 | 重新打开所选浏览器 后重新提交 |
 | `EXPORT_DISABLED` | 导出权限已关闭或工作区已变更 | 核对设置，重启浏览器 MCP |
 | `EXPORT_FAILED` | 目标目录不合规、文件同名或写入失败 | 选择工作区外可写的本地目录，不覆盖已有文件 |
+| `VIDEO_NOT_FETCHED` | 任务此前仅获取了字幕或独立音轨，尚未获取原始视频 | 需要画面时调用 `watch_video(url, refresh_media=true)` 按需获取视频（不重复转写） |
 | `MEDIA_EXPIRED` | 原片已过期或缺失，缓存中没有所需画面 | 可继续读取文字和已有画面。确认授权后可用 `refresh_media: true` 重新提交页面 |
 | `JOB_EXPIRED` | 任务不存在，或已被 TTL / 容量回收 | 重新提交 |
 | `NOT_READY` | 任务尚未 `READY` 就读取转写或取帧 | 继续轮询 |
@@ -333,3 +334,5 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 - [开发与架构文档](development.md)：模块划分、数据流、边界约束、调试与回归。
 - [隐私说明](privacy.md)：本地处理、输出目录与数据去向。
+- [第 08 阶段性能优化说明](08-performance.md)：多清晰度选择、平台字幕优先、独立音轨与按需视频获取、HLS 有界并发。
+

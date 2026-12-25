@@ -51,10 +51,10 @@ Windows 上 Edge 和 Chrome 各自加载 KinoLens（影镜）扩展。配置、�
 
 识别 `watch_video(url)` 和 `get_job_status`。仅接收白名单 HTTPS 视频页面，不传本地文件、直链、凭证、请求头。使用同一服务器的工具。
 
-1. `watch_video(url, refresh_media=false)` 返回 JSON `{job_id,state}`。按 ID 调 `get_job_status(job_id)`，不重复提交轮询。典型状态 QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING → READY。失败 FAILED 或取消 CANCELED 时停止并说明 error。请求取消用 `cancel_job(job_id)` 后轮询至终态。
+1. `watch_video(url, refresh_media=false, media_mode=null, quality=null)` 返回 JSON `{job_id,state}`。纯文字/总结任务传 `media_mode="text_only"`（优先平台字幕，其次独立音轨，不下载完整视频）；普通理解默认 `quality="standard"`（360P–480P），教程/代码/OCR 用 `quality="ocr"`（720P–1080P），细节分析用 `quality="high"`。按 ID 调 `get_job_status(job_id)`，不重复提交轮询。典型状态 QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING → READY。失败 FAILED 或取消 CANCELED 时停止并说明 error。请求取消用 `cancel_job(job_id)` 后轮询至终态。
 2. READY 读 duration、has_audio、excerpt、media_available、media_expires_at。`get_transcript(job_id,start_sec=0,end_sec=秒数,max_chars=6000)` 返回 segments、next_cursor、reason。可省略 end_sec。续读保持区间不变，将 next_cursor 传作 cursor。NO_AUDIO 或 NO_TEXT 转看画面。
 3. `get_frames(job_id,timestamps=[12.5],resolution=960)` 或 `get_frames(job_id,range={"start_sec":0,"end_sec":10},max_frames=4)`，两种选一，区间取中点。每次默认最多 6 帧，上限 12，宽度 160–1920。返回请求时间和实际时间的 JSON 文本与 JPEG 交替排列。
-4. 工具错误看 isError 和 error.code。MEDIA_EXPIRED 仍可读文字和相同时间、相同宽度的缓存帧。仅在明确要求重新获取授权原片时设 refresh_media=true，使用返回的 ID。JOB_EXPIRED 表示整个任务已回收。不要静默重新获取。
+4. 工具错误看 isError 和 error.code。区分 `VIDEO_NOT_FETCHED`（此前为纯文字任务、尚未获取视频，`media_state="not_fetched"`）与 `MEDIA_EXPIRED`（原片已过期，`media_state="expired"`）：用户明确要看画面且遇到 `VIDEO_NOT_FETCHED` 时，可直接调 `watch_video(url, refresh_media=true)` 按需拉取视频（复用已有文字不重复转写，无需额外反复确认）；遇到 `MEDIA_EXPIRED` 时仍可读文字和已缓存帧，仅在用户确认重新获取过期原片后设 `refresh_media=true`。JOB_EXPIRED 表示整个任务已回收。
 5. 导出权限与上传权限独立。只有用户明确开启且当前明确要求导出指定任务，确认授权和目标目录、工具已注册后，才调用 `export_media(job_id,directory=工作区外已有本地目录,confirm=true)`。返回 job_id 和 path。禁止自动导出或覆盖，不用 CLI 保留参数绕过权限。未开启、原片过期或没有工具时说明限制。
 
 ### 普通 MCP 与本地受限模式
@@ -65,3 +65,4 @@ Windows 上 Edge 和 Chrome 各自加载 KinoLens（影镜）扩展。配置、�
 2. `get_transcript(video=video_id,start="0",end="01:00")` 和 `search_transcript(video=video_id,query="关键词")` 返回文本。`list_videos(limit=20)` 列出已有结果。
 3. 默认 lean 没有九宫格。单点用 `get_frame_at(video=video_id,time="03:15")`，检查说明是否为最近缓存帧。需要预生成画面可用 mode="full" 或 "frames"，再用 `get_frames(video=video_id,kind="grids",start=1,count=2)` 看九宫格或 kind="frames" 看单帧。mode="transcript" 只处理文字。
 4. 无 MCP 时可对本地文件运行 `kinolens "<路径>" --out "<独立输出目录>"`，默认 lean 读 manifest.json。要报告和预生成画面加 `--profile full`，读 report.md 与九宫格。不要声称 CLI 能连接浏览器桥接。
+
