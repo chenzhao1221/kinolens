@@ -175,3 +175,144 @@ test("deferred hls.js blob player with unknown duration still selects the master
   assert.equal(plan.url, master)
   assert.equal(plan.meta.duration, null)
 })
+
+
+test("HLS bounded concurrency delivers out-of-order segments strictly in sequence with EXT-X-MAP", async t => {
+  const m3u8 = [
+    "#EXTM3U",
+    "#EXT-X-VERSION:7",
+    "#EXT-X-TARGETDURATION:2",
+    '#EXT-X-MAP:URI="init.mp4"',
+    "#EXTINF:1.0,",
+    "seg0.m4s",
+    "#EXTINF:1.0,",
+    "seg1.m4s",
+    "#EXTINF:1.0,",
+    "seg2.m4s",
+    "#EXTINF:1.0,",
+    "seg3.m4s",
+    "#EXT-X-ENDLIST"
+  ].join("\n")
+  const delays = { "init.mp4": 30, "seg0.m4s": 50, "seg1.m4s": 10, "seg2.m4s": 5, "seg3.m4s": 15 }
+  const bodies = { "init.mp4": "INIT", "seg0.m4s": "AAAA", "seg1.m4s": "BBBB", "seg2.m4s": "CCCC", "seg3.m4s": "DDDD" }
+  let inFlight = 0, peakInFlight = 0
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    const name = u.split("/").pop()
+    inFlight++
+    peakInFlight = Math.max(peakInFlight, inFlight)
+    try {
+      await new Promise(r => setTimeout(r, delays[name] || 0))
+      return new Response(bodies[name], { status: 200, headers: { "Content-Length": String(bodies[name].length) } })
+    } finally {
+      inFlight--
+    }
+  })
+  const delivered = []
+  const plan = { url, site: "mux", meta: { duration: 4 } }
+  const end = await stream(plan, { signal: new AbortController().signal, limit: 1024, chunk: 4, concurrency: 4 }, async m => {
+    assert.equal(m.seq, delivered.length)
+    assert.equal(m.kind, "fmp4")
+    delivered.push({ text: atob(m.data), last: m.last })
+  })
+  assert.equal(end.parts, 5)
+  assert.equal(end.bytes, 20)
+  assert.ok(peakInFlight >= 2 && peakInFlight <= 4, "peakInFlight=" + peakInFlight)
+  assert.deepEqual(delivered.map(d => d.text), ["INIT", "AAAA", "BBBB", "CCCC", "DDDD"])
+  assert.ok(delivered.every(d => d.last === true))
+})
+
+test("HLS serial fallback path (concurrency=1) fetches one segment at a time", async t => {
+  const m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\ns0.ts\n#EXTINF:1,\ns1.ts\n#EXTINF:1,\ns2.ts\n#EXT-X-ENDLIST"
+  let inFlight = 0, peak = 0
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    inFlight++
+    peak = Math.max(peak, inFlight)
+    await new Promise(r => setTimeout(r, 10))
+    inFlight--
+    return new Response("XYZ", { status: 200 })
+  })
+  const chunks = []
+  const end = await stream({ url, site: "mux", meta: { duration: 3 } },
+    { signal: new AbortController().signal, limit: 1024, chunk: 8, concurrency: 1 },
+    async m => chunks.push(atob(m.data)))
+  assert.equal(peak, 1)
+  assert.equal(end.bytes, 9)
+  assert.deepEqual(chunks, ["XYZ", "XYZ", "XYZ"])
+})
+
+test("HLS concurrent rate limit (429) throttles down to serial and stops after bounded retries", async t => {
+  const m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\ns0.ts\n#EXTINF:1,\ns1.ts\n#EXTINF:1,\ns2.ts\n#EXTINF:1,\ns3.ts\n#EXT-X-ENDLIST"
+  let s1Attempts = 0
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    if (u.endsWith("s1.ts")) {
+      s1Attempts++
+      if (s1Attempts === 1) return new Response("", { status: 429 })
+    }
+    return new Response("OK", { status: 200 })
+  })
+  const out = []
+  const end = await stream({ url, site: "mux", meta: { duration: 4 } },
+    { signal: new AbortController().signal, limit: 1024, chunk: 8, concurrency: 4, retryDelayMs: 5, maxRateLimitRetries: 2 },
+    async m => out.push(atob(m.data)))
+  assert.equal(s1Attempts, 2)
+  assert.equal(end.bytes, 8)
+  assert.deepEqual(out, ["OK", "OK", "OK", "OK"])
+
+  let persistentCalls = 0
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    persistentCalls++
+    return new Response("", { status: 429 })
+  })
+  await assert.rejects(
+    stream({ url, site: "mux", meta: { duration: 4 } },
+      { signal: new AbortController().signal, limit: 1024, chunk: 8, concurrency: 4, retryDelayMs: 5, maxRateLimitRetries: 2 },
+      async () => {}),
+    /NETWORK_TEMPORARY/
+  )
+  assert.ok(persistentCalls <= 12, "bounded retries, got " + persistentCalls)
+})
+
+test("HLS concurrent cancel, network error, and quota exceeded abort in-flight fetches cleanly", async t => {
+  const m3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\ns0.ts\n#EXTINF:1,\ns1.ts\n#EXTINF:1,\ns2.ts\n#EXTINF:1,\ns3.ts\n#EXT-X-ENDLIST"
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    return new Response("12345678", { status: 200, headers: { "Content-Length": "8" } })
+  })
+  await assert.rejects(
+    stream({ url, site: "mux", meta: { duration: 4 } },
+      { signal: new AbortController().signal, limit: 12, chunk: 8, concurrency: 4 },
+      async () => {}),
+    /QUOTA_EXCEEDED/
+  )
+
+  let abortedCount = 0
+  const ac = new AbortController()
+  t.mock.method(globalThis, "fetch", async (u, opts) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    return new Promise((resolve, reject) => {
+      opts.signal.addEventListener("abort", () => { abortedCount++; reject(opts.signal.reason || new Error("CANCELED")) })
+    })
+  })
+  const pRun = stream({ url, site: "mux", meta: { duration: 4 } },
+    { signal: ac.signal, limit: 1024, chunk: 8, concurrency: 4 },
+    async () => {})
+  setTimeout(() => ac.abort(new Error("CANCELED")), 20)
+  await assert.rejects(pRun, /CANCELED/)
+  assert.ok(abortedCount >= 1)
+
+  t.mock.method(globalThis, "fetch", async (u) => {
+    if (u.endsWith(".m3u8")) return new Response(m3u8, { status: 200 })
+    if (u.endsWith("s1.ts")) return new Response("", { status: 403 })
+    return new Response("OK", { status: 200 })
+  })
+  await assert.rejects(
+    stream({ url, site: "mux", meta: { duration: 4 } },
+      { signal: new AbortController().signal, limit: 1024, chunk: 8, concurrency: 4 },
+      async () => {}),
+    /FAILED_DOWNLOAD_AUTH/
+  )
+})

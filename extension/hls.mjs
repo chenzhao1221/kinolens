@@ -1,6 +1,9 @@
 import {ensure, fail, mediaURL} from "./adapters/select.mjs"
 
 const unsupported = "UNSUPPORTED_STREAM_TYPE"
+export const DEFAULT_CONCURRENCY = 4
+const MAX_CONCURRENCY = 8
+
 export function parse(text, url, site, master = true) {
   const lines = text.trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean)
   ensure(lines.shift() === "#EXTM3U" && lines.length < 40000, unsupported)
@@ -48,7 +51,16 @@ export async function get(url, signal, limit) {
   const r = await fetch(url, {redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
     cache: "no-store", signal})
   ensure(![401, 403].includes(r.status), "FAILED_DOWNLOAD_AUTH")
-  if ([408, 502, 503, 504].includes(r.status)) fail("NETWORK_TEMPORARY")
+  if ([408, 429, 502, 503, 504].includes(r.status)) {
+    const err = new Error("NETWORK_TEMPORARY")
+    if (r.status === 429 || r.status === 503) {
+      err.rateLimited = true
+      err.status = r.status
+      const ra = Number(r.headers?.get?.("retry-after"))
+      if (Number.isFinite(ra) && ra > 0) err.retryAfterMs = Math.min(ra * 1000, 5000)
+    }
+    throw err
+  }
   ensure(r.status === 200 && r.body && !/text\/html|application\/json/i.test(r.headers.get("Content-Type")),
     "FAILED_INTEGRITY_CHECK")
   ensure(Number(r.headers.get("content-length")) <= limit, "QUOTA_EXCEEDED")
@@ -71,11 +83,31 @@ async function playlist(url, site, signal, master) {
   return p.variant ? playlist(p.variant, site, signal, false) : p
 }
 
-export async function stream(plan, task, send) {
-  const {kind, parts, duration} = await playlist(plan.url, plan.site, task.signal, true)
-  if (plan.meta.duration != null) {
-    ensure(Math.abs(duration - plan.meta.duration) <= Math.max(2, duration * .05), "FAILED_INTEGRITY_CHECK")
+function abortableDelay(ms, signal) {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new Error("CANCELED"))
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, ms)
+    function onAbort() {
+      clearTimeout(timer)
+      reject(signal.reason || new Error("CANCELED"))
+    }
+    signal?.addEventListener("abort", onAbort, {once: true})
+  })
+}
+
+function encodeBase64(buf, used) {
+  let s = ""
+  for (let i = 0; i < used; i += 16384) {
+    s += String.fromCharCode(...buf.subarray(i, Math.min(i + 16384, used)))
   }
+  return btoa(s)
+}
+
+async function streamSerial(kind, parts, plan, task, send) {
   let seq = 0, bytes = 0
   const buf = new Uint8Array(task.chunk)
   for (const url of parts) {
@@ -85,11 +117,7 @@ export async function stream(plan, task, send) {
     async function flush(last) {
       ensure(used > 0, "FAILED_INTEGRITY_CHECK")
       task.signal.throwIfAborted()
-      let s = ""
-      for (let i = 0; i < used; i += 16384) {
-        s += String.fromCharCode(...buf.subarray(i, Math.min(i + 16384, used)))
-      }
-      await send({type:"CHUNK", kind, seq:seq++, byte_count:used, data:btoa(s), last})
+      await send({type:"CHUNK", kind, seq:seq++, byte_count:used, data:encodeBase64(buf, used), last})
       used = 0
     }
     while (true) {
@@ -100,7 +128,7 @@ export async function stream(plan, task, send) {
       for (let i = 0; i < value.length;) {
         if (used === buf.length) await flush(false)
         const n = Math.min(value.length - i, buf.length - used)
-        buf.set(value.subarray(i, i+n), used)
+        buf.set(value.subarray(i, i + n), used)
         used += n
         i += n
       }
@@ -108,4 +136,179 @@ export async function stream(plan, task, send) {
     await flush(true)
   }
   return {type:"END", seq, bytes, parts:parts.length, ...plan.meta}
+}
+
+export async function stream(plan, task, send) {
+  const {kind, parts, duration} = await playlist(plan.url, plan.site, task.signal, true)
+  if (plan.meta.duration != null) {
+    ensure(Math.abs(duration - plan.meta.duration) <= Math.max(2, duration * .05), "FAILED_INTEGRITY_CHECK")
+  }
+  const reqConc = task.concurrency == null ? DEFAULT_CONCURRENCY : Math.floor(Number(task.concurrency))
+  const concurrency = Math.max(1, Math.min(MAX_CONCURRENCY, Number.isFinite(reqConc) ? reqConc : DEFAULT_CONCURRENCY))
+  if (concurrency === 1 || parts.length <= 1) {
+    return streamSerial(kind, parts, plan, task, send)
+  }
+
+  const maxPrefetch = Math.max(concurrency * 2, task.maxPrefetch || concurrency * 2)
+  const maxBufferBytes = task.maxBufferBytes ?? Math.min(8 * 1024 * 1024, Math.max(task.chunk * 8, 2 * 1024 * 1024))
+  const maxRateLimitRetries = Math.max(0, Math.min(3, task.maxRateLimitRetries ?? 2))
+  const baseRetryMs = Math.max(0, task.retryDelayMs ?? 300)
+
+  const inner = new AbortController()
+  const onOuterAbort = () => inner.abort(task.signal.reason || new Error("CANCELED"))
+  if (task.signal.aborted) onOuterAbort()
+  else task.signal.addEventListener("abort", onOuterAbort, {once: true})
+
+  let seq = 0
+  let deliveredBytes = 0
+  let fetchedBytes = 0
+  let bufferedBytes = 0
+  let nextFetch = 0
+  let nextDeliver = 0
+  let inFlight = 0
+  let activeLimit = concurrency
+  let fatalError = null
+  const buffered = new Map()
+  const workers = new Set()
+  let wakeResolve = null
+
+  function wake() {
+    if (wakeResolve) {
+      const r = wakeResolve
+      wakeResolve = null
+      r()
+    }
+  }
+  function waitEvent() {
+    return new Promise(resolve => { wakeResolve = resolve })
+  }
+
+  async function fetchOne(idx) {
+    const url = parts[idx]
+    let attempt = 0
+    while (true) {
+      let segBytes = 0
+      const segChunks = []
+      try {
+        inner.signal.throwIfAborted()
+        const remaining = task.limit - fetchedBytes
+        ensure(remaining > 0, "QUOTA_EXCEEDED")
+        const r = await get(url, inner.signal, remaining)
+        const reader = r.body.getReader()
+        while (true) {
+          const {value, done} = await reader.read()
+          if (done) break
+          if (!value?.length) continue
+          segBytes += value.length
+          fetchedBytes += value.length
+          bufferedBytes += value.length
+          if (fetchedBytes > task.limit) fail("QUOTA_EXCEEDED")
+          segChunks.push(value)
+        }
+        ensure(segBytes > 0, "FAILED_INTEGRITY_CHECK")
+        let combined
+        if (segChunks.length === 1) {
+          combined = segChunks[0]
+        } else {
+          combined = new Uint8Array(segBytes)
+          let off = 0
+          for (const c of segChunks) {
+            combined.set(c, off)
+            off += c.length
+          }
+        }
+        buffered.set(idx, combined)
+        return
+      } catch (err) {
+        // Roll back partial bytes from failed attempt before retry or abort
+        fetchedBytes -= segBytes
+        bufferedBytes -= segBytes
+        if (err?.rateLimited && !inner.signal.aborted) {
+          // Proactively throttle down to serial on 429/503
+          activeLimit = 1
+          if (attempt < maxRateLimitRetries) {
+            attempt++
+            const waitMs = err.retryAfterMs ?? Math.min(baseRetryMs * attempt, 2000)
+            try {
+              await abortableDelay(waitMs, inner.signal)
+              continue
+            } catch (abortErr) {
+              if (!fatalError) { fatalError = abortErr; inner.abort(abortErr) }
+              return
+            }
+          }
+        }
+        if (!fatalError) {
+          fatalError = err
+          inner.abort(err)
+        }
+        return
+      }
+    }
+  }
+
+  function pump() {
+    while (
+      !fatalError &&
+      !inner.signal.aborted &&
+      nextFetch < parts.length &&
+      inFlight < activeLimit &&
+      (nextFetch - nextDeliver) < maxPrefetch &&
+      (bufferedBytes < maxBufferBytes || nextFetch === nextDeliver)
+    ) {
+      const idx = nextFetch++
+      inFlight++
+      const p = fetchOne(idx).finally(() => {
+        inFlight--
+        workers.delete(p)
+        pump()
+        wake()
+      })
+      workers.add(p)
+    }
+  }
+
+  const buf = new Uint8Array(task.chunk)
+  try {
+    pump()
+    while (nextDeliver < parts.length) {
+      while (!buffered.has(nextDeliver) && !fatalError && !inner.signal.aborted) {
+        pump()
+        await waitEvent()
+      }
+      if (fatalError) throw fatalError
+      task.signal.throwIfAborted()
+      const seg = buffered.get(nextDeliver)
+      buffered.delete(nextDeliver)
+      bufferedBytes -= seg.length
+      nextDeliver++
+      pump()
+
+      let used = 0
+      async function flush(last) {
+        ensure(used > 0, "FAILED_INTEGRITY_CHECK")
+        task.signal.throwIfAborted()
+        await send({type:"CHUNK", kind, seq:seq++, byte_count:used, data:encodeBase64(buf, used), last})
+        used = 0
+      }
+      for (let i = 0; i < seg.length;) {
+        if (used === buf.length) await flush(false)
+        const n = Math.min(seg.length - i, buf.length - used)
+        buf.set(seg.subarray(i, i + n), used)
+        used += n
+        i += n
+      }
+      await flush(true)
+      deliveredBytes += seg.length
+    }
+    return {type:"END", seq, bytes:deliveredBytes, parts:parts.length, ...plan.meta}
+  } catch (err) {
+    if (!inner.signal.aborted) inner.abort(err)
+    throw err
+  } finally {
+    task.signal.removeEventListener("abort", onOuterAbort)
+    buffered.clear()
+    bufferedBytes = 0
+    await Promise.allSettled([...workers])
+  }
 }

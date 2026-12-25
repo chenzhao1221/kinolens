@@ -32,14 +32,14 @@ function totalSize(range, length, status) {
 }
 
 export function observe(job, d) {
-  if (!job || !Number.isSafeInteger(job.tabId) || job.tabId <= 0 || d.tabId !== job.tabId) return
-  if (!d.url?.startsWith("https://")) return
+  if (!job || !Number.isSafeInteger(job.tabId) || job.tabId <= 0 || d.tabId !== job.tabId) return false
+  if (!d.url?.startsWith("https://")) return false
   let url
-  try { url = new URL(d.url) } catch { return }
-  if (url.username || url.password) return
+  try { url = new URL(d.url) } catch { return false }
+  if (url.username || url.password) return false
   if (job.seenHosts.size < 40) job.seenHosts.add(url.hostname)
   const rows = job.observed
-  if (!(d.statusCode >= 200 && d.statusCode < 300) || (rows.size >= 200 && !rows.has(d.url))) return
+  if (!(d.statusCode >= 200 && d.statusCode < 300) || (rows.size >= 200 && !rows.has(d.url))) return false
 
   const header = name => d.responseHeaders?.find(h => h.name?.toLowerCase() === name)?.value?.trim() || ""
   const raw = header("content-type").split(";")[0].trim().toLowerCase()
@@ -47,10 +47,13 @@ export function observe(job, d) {
   const hint = formats.get(suffix(url.pathname)) || formats.get(attachment(header("content-disposition")))
   const generic = !mime || mime === "application/octet-stream"
   if (!hint && d.type !== "media" && !/^(video|audio)\//.test(mime) &&
-      !mime.includes("mpegurl") && !mime.includes("m4s") && !(generic && cdn.test(url.hostname))) return
+      !mime.includes("mpegurl") && !mime.includes("m4s") && !(generic && cdn.test(url.hostname))) return false
 
   const previous = rows.get(d.url)
   const type = generic ? hint || previous?.type || mime : mime
   const size = totalSize(header("content-range"), header("content-length"), d.statusCode)
-  rows.set(d.url, {url:d.url, type, status:d.statusCode, reqType:d.type, size:size ?? previous?.size})
+  const next = {url:d.url, type, status:d.statusCode, reqType:d.type, size:size ?? previous?.size}
+  const changed = !previous || previous.type !== next.type || previous.size !== next.size
+  rows.set(d.url, next)
+  return changed
 }

@@ -19,8 +19,34 @@ function remember(j) {
   const {job_id, attempt, tabId, downloads, deadline, state} = j
   return chrome.storage.local.set({task:{job_id, attempt, tabId, downloads, deadline, state, ruleIds}})
 }
+function notifySniff(j) {
+  if (!j?.sniffWake) return
+  const wake = j.sniffWake
+  j.sniffWake = null
+  wake()
+}
+function waitSniffTick(j, ms) {
+  if (j.signal.aborted) return Promise.reject(j.signal.reason || new Error("CANCELED"))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      j.signal.removeEventListener("abort", onAbort)
+      if (j.sniffWake === done) j.sniffWake = null
+      resolve()
+    }
+    function onAbort() {
+      clearTimeout(timer)
+      if (j.sniffWake === done) j.sniffWake = null
+      reject(j.signal.reason || new Error("CANCELED"))
+    }
+    j.sniffWake = done
+    j.signal.addEventListener("abort", onAbort, {once: true})
+  })
+}
 function abort(j, reason) {
   if (j.signal.aborted) return
+  j.sniffWake = null
   j.controller.abort(new Error(reason))
   if (j.preparing) void chrome.offscreen.closeDocument().catch(() => {})
   j.waiter?.reject(new Error(reason))
@@ -146,7 +172,8 @@ async function sniff(j) {
         }
       }
     }
-    await pause(350)
+    await waitSniffTick(j, 350)
+    if (!j.signal.aborted) await pause(25)
   } while (Date.now() < end)
   const tab = await chrome.tabs.get(j.tabId).catch(() => null)
   const [diagProbe] = await chrome.scripting.executeScript({
@@ -298,9 +325,12 @@ chrome.tabs.onActivated.addListener(({tabId}) => {
   if (tabId === active?.tabId) { active.released = true; abort(active,"TAB_RELEASED") }
 })
 chrome.tabs.onUpdated.addListener((id, change) => {
-  if (id === active?.tabId && ((change.url && !belongs(active,change.url)) || change.mutedInfo?.muted === false)) {
+  if (id !== active?.tabId) return
+  if ((change.url && !belongs(active,change.url)) || change.mutedInfo?.muted === false) {
     active.released = true
     abort(active,"TAB_RELEASED")
+  } else if (change.status === "complete") {
+    notifySniff(active)
   }
 })
 chrome.tabs.onRemoved.addListener(id => {
@@ -315,5 +345,6 @@ chrome.storage.local.get("task").then(async ({task}) => {
   connect()
 })
 
-chrome.webRequest.onResponseStarted.addListener(d => observe(active, d),
+chrome.webRequest.onResponseStarted.addListener(d => { if (observe(active, d)) notifySniff(active) },
   {urls:["https://*/*"]}, ["responseHeaders"])
+
