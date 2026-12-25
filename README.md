@@ -1,7 +1,12 @@
 <!-- mcp-name: io.github.vsh5dvsch7-png/yueying -->
 # yueying — let AI watch videos
 
-[Windows 浏览器模式（实验）· 安装与五个 MCP 工具](docs/browser-bridge.md) · [02 验收和交接](docs/02-handoff.md)
+文档导航：
+
+- [浏览器模式使用与部署手册](docs/browser-bridge.md)：安装、更新、自检、MCP 配置、五个浏览器模式工具、已实测站点与故障排查
+- [浏览器模式开发与架构文档](docs/development.md)：模块职责、端到端数据流、边界约束、调试方法与回归清单
+- [03 真机适配与验收报告](docs/03-handoff.md)：日常 Edge 真机样本、耗时、根因与本地提交记录
+- [02 验收和交接](docs/02-handoff.md)
 
 **Point Claude, Cursor or any MCP client at a video and get back a timestamped transcript plus keyframe contact sheets — offline, no API key.** Local files first; URLs (YouTube, Bilibili, Douyin, Xiaohongshu, TikTok, Vimeo, …) are videos you are entitled to process, fetched via yt-dlp at ≤720p and deleted after processing by default.
 
