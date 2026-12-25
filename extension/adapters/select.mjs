@@ -72,13 +72,28 @@ export function inspectPlayer() {
     const p = Number(new URL(location.href).searchParams.get("p") || 1)
     const pageInfo = info?.pages?.find(i => i.page === p)
     const play = window.__playinfo__?.data
-    const urls = list => (list || []).slice(0, 50).flatMap(i => [i.baseUrl, i.base_url, ...(i.backupUrl || i.backup_url || [])]).filter(Boolean)
+    const trackUrls = i => [i.baseUrl, i.base_url, ...(i.backupUrl || i.backup_url || [])].filter(u => typeof u === "string" && u)
+    const toTracks = list => (list || []).slice(0, 50).map(i => ({
+      id: Number(i.id) || 0,
+      width: Number(i.width) || 0,
+      height: Number(i.height) || 0,
+      bandwidth: Number(i.bandwidth) || 0,
+      codecs: String(i.codecs || ""),
+      mimeType: String(i.mimeType || i.mime_type || ""),
+      frameRate: String(i.frameRate || i.frame_rate || ""),
+      urls: trackUrls(i)
+    })).filter(t => t.urls.length > 0)
+    const videoTracks = toTracks(play?.dash?.video)
+    const audioTracks = toTracks(play?.dash?.audio)
     result.bv = info?.bvid
+    result.part = p
     result.cid = String(pageInfo?.cid || "")
     result.current = String(state?.cid || info?.cid || "")
     result.playCid = String(play?.cid || "")
-    result.video = urls(play?.dash?.video)
-    result.audio = urls(play?.dash?.audio)
+    result.videoTracks = videoTracks
+    result.audioTracks = audioTracks
+    result.video = videoTracks.flatMap(t => t.urls)
+    result.audio = audioTracks.flatMap(t => t.urls)
     if (!result.duration) {
       const tl = Number(play?.timelength) / 1000
       const pd = Number(pageInfo?.duration)
@@ -91,7 +106,99 @@ export function inspectPlayer() {
   return result
 }
 
-export function choose(start, player, rows) {
+function parseQualityPolicy(quality) {
+  if (!quality || quality === "auto" || quality === "standard" || quality === "default") {
+    return { mode: "band", minH: 360, maxH: 480, idealH: 360 }
+  }
+  const q = String(quality).trim().toLowerCase()
+  if (q === "ocr" || q === "screen" || q === "tutorial") {
+    return { mode: "band", minH: 720, maxH: 1080, idealH: 720 }
+  }
+  if (q === "high" || q === "detail" || q === "max") {
+    return { mode: "high" }
+  }
+  if (q === "low" || q === "min") {
+    return { mode: "low" }
+  }
+  if (q === "4k" || q === "2160p") return { mode: "exact", targetH: 2160 }
+  const m = q.match(/^(\d{3,4})p?$/)
+  if (m) return { mode: "exact", targetH: Number(m[1]) }
+  return { mode: "band", minH: 360, maxH: 480, idealH: 360 }
+}
+
+function codecRank(codecs) {
+  const c = String(codecs || "").toLowerCase()
+  // Prefer H.264/AVC for universal fast decoding, then HEVC, then AV1
+  if (c.startsWith("avc")) return 0
+  if (c.startsWith("hev") || c.startsWith("hvc")) return 1
+  if (c.startsWith("av01")) return 2
+  return 3
+}
+
+function pickBestVideoTrack(tracks, policy) {
+  const withDim = tracks.filter(t => t.height > 0)
+  if (!withDim.length) return tracks[0]
+  if (policy.mode === "high") {
+    return [...withDim].sort((a, b) => (b.height - a.height) || (b.bandwidth - a.bandwidth) || (codecRank(a.codecs) - codecRank(b.codecs)))[0]
+  }
+  if (policy.mode === "low") {
+    return [...withDim].sort((a, b) => (a.height - b.height) || (a.bandwidth - b.bandwidth) || (codecRank(a.codecs) - codecRank(b.codecs)))[0]
+  }
+  if (policy.mode === "exact") {
+    return [...withDim].sort((a, b) =>
+      (Math.abs(a.height - policy.targetH) - Math.abs(b.height - policy.targetH)) ||
+      (codecRank(a.codecs) - codecRank(b.codecs)) ||
+      ((a.bandwidth || 0) - (b.bandwidth || 0))
+    )[0]
+  }
+  // band mode: prefer tracks inside [minH, maxH]
+  const inBand = withDim.filter(t => t.height >= policy.minH && t.height <= policy.maxH)
+  if (inBand.length) {
+    return [...inBand].sort((a, b) =>
+      (Math.abs(a.height - policy.idealH) - Math.abs(b.height - policy.idealH)) ||
+      (codecRank(a.codecs) - codecRank(b.codecs)) ||
+      ((a.bandwidth || 0) - (b.bandwidth || 0))
+    )[0]
+  }
+  const above = withDim.filter(t => t.height > policy.maxH)
+  if (above.length) {
+    return [...above].sort((a, b) => (a.height - b.height) || (codecRank(a.codecs) - codecRank(b.codecs)) || ((a.bandwidth || 0) - (b.bandwidth || 0)))[0]
+  }
+  return [...withDim].sort((a, b) => (b.height - a.height) || (codecRank(a.codecs) - codecRank(b.codecs)))[0]
+}
+
+function normalizeBiliTracks(structured, bareUrls, site, cidOk) {
+  const valid = list => [...new Set((list || []).flatMap(u => {
+    try { return [mediaURL(u, site)] } catch { return [] }
+  }).filter(cidOk))]
+  if (Array.isArray(structured) && structured.length) {
+    return structured.map(t => ({
+      id: Number(t.id) || 0,
+      width: Number(t.width) || 0,
+      height: Number(t.height) || 0,
+      bandwidth: Number(t.bandwidth) || 0,
+      codecs: String(t.codecs || ""),
+      mimeType: String(t.mimeType || ""),
+      frameRate: String(t.frameRate || ""),
+      urls: valid(t.urls || [t.baseUrl, t.base_url, ...(t.backupUrl || t.backup_url || [])])
+    })).filter(t => t.urls.length > 0)
+  }
+  const urls = valid(bareUrls)
+  return urls.length ? [{ id: 0, width: 0, height: 0, bandwidth: 0, codecs: "", mimeType: "", frameRate: "", urls }] : []
+}
+
+function pickTrackUrl(track, captured, peerUrl) {
+  const cap = track.urls.find(u => captured.has(u))
+  if (cap) return cap
+  if (peerUrl) {
+    const peerHost = new URL(peerUrl).hostname
+    const sameHost = track.urls.find(u => new URL(u).hostname === peerHost)
+    if (sameHost) return sameHost
+  }
+  return track.urls[0]
+}
+
+export function choose(start, player, rows, options = {}) {
   const key = keyOf(player.href)
   ensure(start === "short" ? key.startsWith("dy:") : key === start)
   ensure(!player.encrypted, "UNSUPPORTED_STREAM_TYPE")
@@ -111,25 +218,101 @@ export function choose(start, player, rows) {
   const meta = {key, title: String(player.title).slice(0, 180),
     duration: Number.isFinite(player.duration) && player.duration > 0 ? player.duration : null}
   if (site === "bili") {
+    const [, bv, partStr] = key.split(":")
     const cid = player.cid
-    ensure(player.bv === key.split(":")[1] && /^[1-9]\d{0,19}$/.test(cid) && player.current === cid)
-    const valid = list => (list || []).flatMap(u => { try { return [mediaURL(u, site)] } catch { return [] } })
-    const cidOk = url => player.playCid ? player.playCid === cid : new RegExp("(?:^|/)" + cid + "(?:-|/|\\.)").test(new URL(url).pathname)
-    const vList = [...new Set(valid(player.video).filter(cidOk))], aList = [...new Set(valid(player.audio).filter(cidOk))]
-    const vCap = vList.find(u => captured.has(u)), aCap = aList.find(u => captured.has(u))
-    const pick = (list, cap, peer) => {
-      if (cap) return cap
-      if (!(player.deferred && peer)) return undefined
-      const peerHost = new URL(peer).hostname
-      return list.find(u => new URL(u).hostname === peerHost) || list[0]
+    ensure(player.bv === bv && /^[1-9]\d{0,19}$/.test(cid) && player.current === cid)
+    if (player.part != null) ensure(String(player.part) === partStr)
+    if (player.playCid) ensure(String(player.playCid) === cid)
+
+    const cidOk = url => player.playCid ? String(player.playCid) === cid : new RegExp("(?:^|/)" + cid + "(?:-|/|\\.)").test(new URL(url).pathname)
+    const hasStructuredVideo = Array.isArray(player.videoTracks) && player.videoTracks.length > 0
+    const hasStructuredAudio = Array.isArray(player.audioTracks) && player.audioTracks.length > 0
+    const vTracks = normalizeBiliTracks(player.videoTracks, player.video, site, cidOk)
+    const aTracks = normalizeBiliTracks(player.audioTracks, player.audio, site, cidOk)
+    const vAllUrls = [...new Set(vTracks.flatMap(t => t.urls))]
+    const aAllUrls = [...new Set(aTracks.flatMap(t => t.urls))]
+
+    const vObsTracks = vTracks.filter(t => t.urls.some(u => captured.has(u)))
+    const aObsTracks = aTracks.filter(t => t.urls.some(u => captured.has(u)))
+    const vCapUrl = vAllUrls.find(u => captured.has(u))
+    const aCapUrl = aAllUrls.find(u => captured.has(u))
+    const hasAnyObserved = Boolean(vCapUrl || aCapUrl)
+    // Security invariant: at least one track from this verified player data must be observed.
+    ensure(hasAnyObserved)
+
+    const mediaMode = options.mediaMode || "full"
+    // Ownership evidence is sufficient to pick an unobserved lower-res track only when
+    // structured metadata is present, BV/CID/part are verified, and >=1 track is observed.
+    const canPickUnobservedVideo = hasStructuredVideo && hasAnyObserved
+
+    // Select audio track (prefer lowest bandwidth among observed/available for ASR efficiency)
+    let chosenAudioTrack = null
+    let audioUrl = null
+    if (mediaMode !== "video_only") {
+      if (aObsTracks.length) {
+        chosenAudioTrack = aObsTracks[0]
+        audioUrl = pickTrackUrl(chosenAudioTrack, captured, vCapUrl)
+      } else if (player.deferred || (hasStructuredAudio && vCapUrl)) {
+        chosenAudioTrack = [...aTracks].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))[0] || null
+        if (chosenAudioTrack) audioUrl = pickTrackUrl(chosenAudioTrack, captured, vCapUrl)
+      }
+      ensure(audioUrl)
     }
-    const video = pick(vList, vCap, aCap)
-    const audio = pick(aList, aCap, vCap)
-    ensure(video && audio && video !== audio)
-    const fb = (list, chosen) => list.filter(u => u !== chosen).slice(0, 3)
-    return {type: "separate", site, meta: {...meta, cid}, files: [
-      {url: video, name: "video.m4s", fallbacks: fb(vList, video)},
-      {url: audio, name: "audio.m4s", fallbacks: fb(aList, audio)}]}
+
+    if (mediaMode === "audio_only" || mediaMode === "text_only") {
+      const aFallbacks = [...new Set([...(chosenAudioTrack?.urls || []), ...aAllUrls])].filter(u => u !== audioUrl).slice(0, 3)
+      return {
+        type: "separate", site, mediaMode: "audio_only",
+        meta: { ...meta, cid, bvid: bv, part: Number(partStr), audioOnly: true },
+        files: [{ url: audioUrl, name: "audio.m4s", fallbacks: aFallbacks }]
+      }
+    }
+
+    // Select video track according to quality policy when ownership evidence is sufficient,
+    // otherwise fall back strictly to observed track.
+    let chosenVideoTrack = null
+    let videoUrl = null
+    if (canPickUnobservedVideo) {
+      const policy = parseQualityPolicy(options.quality)
+      chosenVideoTrack = pickBestVideoTrack(vTracks, policy)
+      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl || vCapUrl)
+    } else if (vObsTracks.length) {
+      chosenVideoTrack = vObsTracks[0]
+      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl)
+    } else if (player.deferred && aCapUrl && vTracks.length) {
+      chosenVideoTrack = vTracks[0]
+      videoUrl = pickTrackUrl(chosenVideoTrack, captured, aCapUrl)
+    }
+    ensure(videoUrl)
+    if (audioUrl) ensure(videoUrl !== audioUrl)
+
+    const vFallbacks = [...new Set([...(chosenVideoTrack?.urls || []), ...vAllUrls])].filter(u => u !== videoUrl).slice(0, 3)
+    const trackMeta = chosenVideoTrack && chosenVideoTrack.height ? {
+      qualityId: chosenVideoTrack.id,
+      width: chosenVideoTrack.width,
+      height: chosenVideoTrack.height,
+      bandwidth: chosenVideoTrack.bandwidth,
+      codecs: chosenVideoTrack.codecs,
+      observed: chosenVideoTrack.urls.some(u => captured.has(u))
+    } : undefined
+
+    if (mediaMode === "video_only") {
+      return {
+        type: "separate", site, mediaMode: "video_only",
+        meta: { ...meta, cid, bvid: bv, part: Number(partStr), videoOnly: true, ...(trackMeta ? { trackMeta } : {}) },
+        files: [{ url: videoUrl, name: "video.m4s", fallbacks: vFallbacks }]
+      }
+    }
+
+    const aFallbacks = [...new Set([...(chosenAudioTrack?.urls || []), ...aAllUrls])].filter(u => u !== audioUrl).slice(0, 3)
+    return {
+      type: "separate", site, mediaMode: "full",
+      meta: { ...meta, cid, bvid: bv, part: Number(partStr), ...(trackMeta ? { trackMeta } : {}) },
+      files: [
+        { url: videoUrl, name: "video.m4s", fallbacks: vFallbacks },
+        { url: audioUrl, name: "audio.m4s", fallbacks: aFallbacks }
+      ]
+    }
   }
   if (site === "mux" && /^blob:https:\/\/hlsjs\.video-dev\.org\//.test(player.src || "")) {
     const m3u8s = [...captured.entries()]

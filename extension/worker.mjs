@@ -1,6 +1,7 @@
 import {observe} from "./sniffer.mjs"
 import {choose, inspectPlayer, keyOf, fail, ensure} from "./adapters/select.mjs"
 import {stream} from "./hls.mjs"
+import {getSubtitleAdapter} from "./adapters/subtitles.mjs"
 
 let active, port
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -162,7 +163,7 @@ async function sniff(j) {
       }).catch(() => [])
       if (probe?.result) {
         try {
-          const plan = choose(j.start, probe.result, rows)
+          const plan = choose(j.start, probe.result, rows, { mediaMode: j.media_mode || "full", quality: j.quality || "standard" })
           j.landed = plan.meta.key
           await guard(j)
           return plan
@@ -195,7 +196,7 @@ function owned(j, d) {
     d.filename.replaceAll("\\","/").endsWith("/agent-video-bridge/" + j.job_id + "/" + d.filename.split(/[\\/]/).pop()) &&
     /[\\/](raw\.mp4|raw\.webm|audio\.m4s|video\.m4s)$/.test(d.filename)
 }
-async function download(j, plan) {
+async function download(j, plan, subtitle = null) {
   const referer = plan.site === "bili" ? "https://www.bilibili.com/" : plan.site === "dy" ? "https://www.douyin.com/" : ""
   const domains = plan.site === "bili" ? ["bilivideo.com", "bilivideo.cn"] : plan.site === "dy" ? ["douyinvod.com", "douyin.com", "bytecdn.cn"] : []
   if (referer && domains.length) {
@@ -245,7 +246,7 @@ async function download(j, plan) {
     }
   }
   await guard(j)
-  return {type:"FILE_READY", files, ...plan.meta}
+  return {type:"FILE_READY", files, media_mode:plan.mediaMode || "full", ...(subtitle ? {subtitle} : {}), ...plan.meta}
 }
 
 async function cleanup(j, recovered = false) {
@@ -276,11 +277,25 @@ async function start(m) {
     await chrome.alarms.create("timeout", {when:j.deadline})
     await open(j)
     const plan = await sniff(j)
-    j.state = "DOWNLOADING"
-    await remember(j)
-    send(j, {type:"PROGRESS", state:j.state})
-    const result = plan.type === "segmented" ? await stream(plan, j, msg => acknowledged(j,msg))
-      : await download(j,plan)
+    let subtitle = null
+    if (j.prefer_subtitles !== false && j.media_mode !== "video_only") {
+      const subAdapter = getSubtitleAdapter(plan.site)
+      if (subAdapter && plan.meta?.bvid && plan.meta?.cid) {
+        subtitle = await subAdapter({
+          bvid: plan.meta.bvid, cid: plan.meta.cid, part: plan.meta.part, duration: plan.meta.duration
+        }, { signal: j.signal }).catch(() => null)
+      }
+    }
+    let result
+    if (subtitle && j.media_mode === "text_only") {
+      result = { type: "SUBTITLE_READY", subtitle, media_mode: "text_only", ...plan.meta }
+    } else {
+      j.state = "DOWNLOADING"
+      await remember(j)
+      send(j, {type:"PROGRESS", state:j.state})
+      result = plan.type === "segmented" ? await stream(plan, j, msg => acknowledged(j,msg))
+        : await download(j, plan, subtitle)
+    }
     await guard(j)
     await acknowledged(j,result)
     j.accepted = true

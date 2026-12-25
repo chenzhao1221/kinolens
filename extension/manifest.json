@@ -18,6 +18,8 @@
     "https://www.douyin.com/*",
     "https://v.douyin.com/*",
     "https://www.bilibili.com/*",
+    "https://api.bilibili.com/*",
+    "https://aisubtitle.hdslb.com/*",
     "https://*.douyinvod.com/*",
     "https://*.douyin.com/*",
     "https://*.bytecdn.cn/*",

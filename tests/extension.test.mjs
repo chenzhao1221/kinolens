@@ -316,3 +316,138 @@ test("HLS concurrent cancel, network error, and quota exceeded abort in-flight f
     /FAILED_DOWNLOAD_AUTH/
   )
 })
+
+import {
+  isAllowedSubtitleURL,
+  validateSubtitleOwner,
+  pickBestSubtitleTrack,
+  normalizeSubtitles,
+  fetchBilibiliSubtitles
+} from "../extension/adapters/subtitles.mjs"
+
+test("Bilibili multi-quality selection respects standard/ocr/high/explicit policies and security invariants", () => {
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=1"
+  const v360 = { id: 16, width: 640, height: 360, bandwidth: 400000, codecs: "avc1.64001e", urls: ["https://upos-sz-estgcos.bilivideo.com/77-16.m4s", "https://upos-sz-mirrorcos.bilivideo.com/77-16.m4s"] }
+  const v480 = { id: 32, width: 852, height: 480, bandwidth: 700000, codecs: "avc1.64001f", urls: ["https://upos-sz-estgcos.bilivideo.com/77-32.m4s"] }
+  const v720 = { id: 64, width: 1280, height: 720, bandwidth: 1500000, codecs: "avc1.640028", urls: ["https://upos-sz-estgcos.bilivideo.com/77-64.m4s"] }
+  const v1080 = { id: 80, width: 1920, height: 1080, bandwidth: 3200000, codecs: "avc1.640032", urls: ["https://upos-sz-estgcos.bilivideo.com/77-80.m4s"] }
+  const aLow = { id: 30216, width: 0, height: 0, bandwidth: 64000, codecs: "mp4a.40.2", urls: ["https://upos-sz-estgcos.bilivideo.com/77-30216.m4s"] }
+  const aHigh = { id: 30280, width: 0, height: 0, bandwidth: 192000, codecs: "mp4a.40.2", urls: ["https://upos-sz-estgcos.bilivideo.com/77-30280.m4s"] }
+
+  const cur = {
+    ...p, href, bv, part: 1, cid: "77", current: "77", playCid: "77",
+    videoTracks: [v1080, v720, v480, v360],
+    audioTracks: [aHigh, aLow],
+    video: [v1080, v720, v480, v360].flatMap(t => t.urls),
+    audio: [aHigh, aLow].flatMap(t => t.urls)
+  }
+  // Browser defaults to playing 1080P + audio (observed by webRequest)
+  const rows = [captured(v1080.urls[0]), captured(aHigh.urls[0])]
+
+  // Standard video understanding -> prefers 360P-480P (unobserved lower-res allowed because ownership + >=1 observed verified)
+  const stdPlan = choose(keyOf(href), cur, rows, { mediaMode: "full", quality: "standard" })
+  assert.equal(stdPlan.files[0].url, v360.urls[0])
+  assert.equal(stdPlan.meta.trackMeta.height, 360)
+  assert.deepEqual(stdPlan.files[0].fallbacks.slice(0, 1), [v360.urls[1]])
+
+  // OCR / screen tutorial -> prefers 720P-1080P
+  const ocrPlan = choose(keyOf(href), cur, rows, { mediaMode: "full", quality: "ocr" })
+  assert.equal(ocrPlan.files[0].url, v720.urls[0])
+  assert.equal(ocrPlan.meta.trackMeta.height, 720)
+
+  // Detail / high -> highest available (1080P)
+  const highPlan = choose(keyOf(href), cur, rows, { mediaMode: "full", quality: "high" })
+  assert.equal(highPlan.files[0].url, v1080.urls[0])
+  assert.equal(highPlan.meta.trackMeta.height, 1080)
+
+  // Explicit quality -> respects user choice (480p)
+  const expPlan = choose(keyOf(href), cur, rows, { mediaMode: "full", quality: "480p" })
+  assert.equal(expPlan.files[0].url, v480.urls[0])
+
+  // Audio-only mode -> only audio.m4s, no video.m4s
+  const audioPlan = choose(keyOf(href), cur, rows, { mediaMode: "audio_only" })
+  assert.equal(audioPlan.files.length, 1)
+  assert.equal(audioPlan.files[0].name, "audio.m4s")
+
+  // Video-only mode -> only video.m4s
+  const videoPlan = choose(keyOf(href), cur, rows, { mediaMode: "video_only", quality: "720p" })
+  assert.equal(videoPlan.files.length, 1)
+  assert.equal(videoPlan.files[0].name, "video.m4s")
+  assert.equal(videoPlan.files[0].url, v720.urls[0])
+
+  // Security invariant: if NO track is observed at all -> reject AMBIGUOUS_MEDIA
+  assert.throws(() => choose(keyOf(href), cur, [], { mediaMode: "full", quality: "standard" }), /AMBIGUOUS/)
+  // Wrong part -> reject AMBIGUOUS_MEDIA
+  assert.throws(() => choose(keyOf(href), { ...cur, part: 2 }, rows, { mediaMode: "full", quality: "standard" }), /AMBIGUOUS/)
+  // Wrong playCid -> reject AMBIGUOUS_MEDIA
+  assert.throws(() => choose(keyOf(href), { ...cur, playCid: "99" }, rows, { mediaMode: "full", quality: "standard" }), /AMBIGUOUS/)
+  // Without structured metadata, falls back strictly to observed track
+  const legacyCur = { ...p, href, bv, cid: "77", current: "77", video: [v360.urls[0], v1080.urls[0]], audio: [aHigh.urls[0]] }
+  const legacyPlan = choose(keyOf(href), legacyCur, rows, { mediaMode: "full", quality: "standard" })
+  assert.equal(legacyPlan.files[0].url, v1080.urls[0])
+})
+
+test("Bilibili subtitle adapter validates allowlist, ownership, normalization, and fallback", async () => {
+  // Allowlist: only aisubtitle.hdslb.com over https
+  assert.equal(isAllowedSubtitleURL("//aisubtitle.hdslb.com/bfs/ai_subtitle/s1.json", "bili"), "https://aisubtitle.hdslb.com/bfs/ai_subtitle/s1.json")
+  assert.equal(isAllowedSubtitleURL("https://evil.hdslb.com/s1.json", "bili"), null)
+  assert.equal(isAllowedSubtitleURL("http://aisubtitle.hdslb.com/s1.json", "bili"), null)
+
+  // Ownership validation rejects wrong CID or wrong part
+  assert.equal(validateSubtitleOwner({ bvid: "BV1234567890", cid: "77", part: 2 }, { bvid: "BV1234567890", cid: "77", part: 2 }), true)
+  assert.equal(validateSubtitleOwner({ bvid: "BV1234567890", cid: "77", part: 2 }, { bvid: "BV1234567890", cid: "88", part: 2 }), false)
+  assert.equal(validateSubtitleOwner({ bvid: "BV1234567890", cid: "77", part: 2 }, { bvid: "BV1234567890", cid: "77", part: 1 }), false)
+
+  // Track preference: manual zh > AI zh
+  const picked = pickBestSubtitleTrack([
+    { lan: "ai-zh", lan_doc: "中文（自动生成）", subtitle_url: "//aisubtitle.hdslb.com/ai.json", type: 1 },
+    { lan: "zh-CN", lan_doc: "中文（中国）", subtitle_url: "//aisubtitle.hdslb.com/man.json", type: 0 }
+  ])
+  assert.equal(picked.sourceKind, "platform_manual")
+  assert.equal(picked.url, "https://aisubtitle.hdslb.com/man.json")
+
+  // Normalization rejects out-of-bounds / millisecond corruption / empty
+  assert.equal(normalizeSubtitles({ body: [{ from: 1000, to: 5000, content: "ms unit" }] }, { duration: 30 }), null)
+  assert.equal(normalizeSubtitles({ body: [] }, { duration: 30 }), null)
+  const norm = normalizeSubtitles({
+    body: [
+      { from: 0.5, to: 2.0, content: "你好世界" },
+      { from: 2.1, to: 4.5, content: "第二句" }
+    ]
+  }, { duration: 30, sourceKind: "platform_auto", language: "ai-zh", bvid: "BV1234567890", cid: "77", part: 1 })
+  assert.equal(norm.source_kind, "platform_auto")
+  assert.equal(norm.segments.length, 2)
+  assert.equal(norm.segments[0].text, "你好世界")
+
+  // End-to-end fetchBilibiliSubtitles with mock fetcher: success + wrong CID rejection + no-subtitle fallback
+  const okSub = await fetchBilibiliSubtitles({ bvid: "BV1234567890", cid: "77", part: 1, duration: 30 }, {
+    fetcher: async (u) => {
+      if (u.includes("api.bilibili.com")) {
+        return new Response(JSON.stringify({
+          code: 0,
+          data: {
+            bvid: "BV1234567890", cid: 77, page_no: 1,
+            subtitle: { subtitles: [{ lan: "ai-zh", lan_doc: "中文（AI）", type: 1, subtitle_url: "//aisubtitle.hdslb.com/bfs/sub.json" }] }
+          }
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ body: [{ from: 1.0, to: 3.0, content: "测试字幕" }] }), { status: 200 })
+    }
+  })
+  assert.equal(okSub.source_kind, "platform_auto")
+  assert.equal(okSub.segments[0].text, "测试字幕")
+
+  // Wrong CID returned by API -> rejected (returns null for fallback)
+  const wrongCidSub = await fetchBilibiliSubtitles({ bvid: "BV1234567890", cid: "77", part: 1, duration: 30 }, {
+    fetcher: async () => new Response(JSON.stringify({
+      code: 0, data: { bvid: "BV1234567890", cid: 999, page_no: 1, subtitle: { subtitles: [{ lan: "zh-CN", subtitle_url: "//aisubtitle.hdslb.com/bfs/sub.json" }] } }
+    }), { status: 200 })
+  })
+  assert.equal(wrongCidSub, null)
+
+  // No subtitles -> clean null fallback
+  const emptySub = await fetchBilibiliSubtitles({ bvid: "BV1234567890", cid: "77", part: 1, duration: 30 }, {
+    fetcher: async () => new Response(JSON.stringify({ code: 0, data: { bvid: "BV1234567890", cid: 77, subtitle: { subtitles: [] } } }), { status: 200 })
+  })
+  assert.equal(emptySub, null)
+})
