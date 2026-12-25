@@ -43,7 +43,7 @@ extension/                 MV3 胶水扩展「阅影 · 视频研究助手（实
   adapters/select.mjs    站点规则：mediaURL()、keyOf()、inspectPlayer()、choose()
 
 scripts/
-  Bridge.ps1             Prepare / Install / Check / Uninstall
+  Bridge.ps1             Prepare / Install / Check / Uninstall（默认 Edge，`-Browser Chrome` 切换注册表与提示）
   bench_bridge.py        Windows 本地传输检查（不改注册表、Edge 或用户配置）
   edge_smoke.py/.cjs     通过真实 MCP stdio 的冒烟脚本
 
@@ -222,13 +222,13 @@ flowchart LR
 
 1. 修改 `src/yueying/bridge/` 或 `mcp_server.py`。因为是 `pip install -e` 安装，重启浏览器模式 MCP 即生效。
 2. 运行 Python 回归（见第 6 节）。
-3. 如需真机验证，先确认没有其他浏览器模式实例占用管道，再运行 `Bridge.ps1 Check`。
+3. 如需真机验证，先确认没有其他浏览器模式实例占用管道，再运行 `Bridge.ps1 Check`（Chrome 加 `-Browser Chrome`，检查 Chrome 注册项并输出 `Chrome handshake` / `Chrome PING/PONG OK`）。
 
 ### 5.2 改扩展代码
 
 1. 修改仓库 `extension/` 下的文件。
-2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。Edge 加载的是这个副本，不是仓库目录。
-3. 在 `edge://extensions` 点击「阅影 · 视频研究助手（实验）」的**刷新**。
+2. 执行 `.\scripts\Bridge.ps1 Prepare`，把改动同步到 `%USERPROFILE%\.yueying-bridge\extension`。Edge 加载的是这个副本，不是仓库目录（Chrome 同样加载该副本，使用 `-Browser Chrome` 时提示 `chrome://extensions`）。
+3. 在 `edge://extensions`（Chrome 为 `chrome://extensions`）点击「阅影 · 视频研究助手（实验）」的**刷新**。
 4. 运行 `node --test tests/sniffer.test.mjs tests/extension.test.mjs`，再做真机验证。
 
 如果直接编辑副本目录，记得把改动同步回仓库，否则下次 `Prepare` 会覆盖副本。
@@ -267,6 +267,7 @@ node --test tests/sniffer.test.mjs tests/extension.test.mjs
 $env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 & .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short
 .\scripts\Bridge.ps1 Check
+.\scripts\Bridge.ps1 Check -Browser Chrome   # 仅只读检查 Chrome 注册项与握手，不执行 Install/Uninstall
 ~~~
 
 本轮生命周期回归与集成测试命令、环境和跳过项见 [04 媒体生命周期](04-media-lifecycle.md)。使用临时工作区和可控时钟，无需操作日常 Edge 或真实缓存。
@@ -276,7 +277,7 @@ $env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 - Node：22 passed / 0 failed。
 - Python：ffprobe 在 PATH 中时为 227 passed, 7 skipped, 3 deselected。其中 4 个跳过是 `test_pipeline` 中需要 `YUEYING_BRIDGE_TEST_ASR` 才运行的本地 Vulkan 集成用例，3 个是缺少 `test-media/test_zh.mp4` 的 CLI 兼容用例。
 - 如果 PATH 中没有 ffprobe，`test_browser_bridge.py` 中带 `requires ffprobe` 标记的 11 个用例会跳过，结果变为 220 passed, 14 skipped, 3 deselected。
-- `Bridge.ps1 Check`：`Edge PING/PONG OK`、`All checks passed.`（见 `03-handoff.md`）。
+- `Bridge.ps1 Check`：`Edge PING/PONG OK`、`All checks passed.`；`Bridge.ps1 Check -Browser Chrome` 检查 Chrome 注册表并在握手失败时报告 `Chrome handshake`（见 `03-handoff.md`）。
 
 覆盖要点：
 

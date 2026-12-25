@@ -207,7 +207,7 @@ def serve(check=False):
         if check:
             try:
                 require(link.online.wait(12), "BRIDGE_OFFLINE")
-                print("Edge PING/PONG OK", file=sys.stderr)
+                print(f"{os.environ.get('YUEYING_BRIDGE_BROWSER', 'Edge')} PING/PONG OK", file=sys.stderr)
                 return 0
             finally:
                 link.close()

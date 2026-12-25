@@ -6,7 +6,8 @@ param(
   [string]$Workspace,
   [string]$HostExe,
   [string]$FFprobe = 'ffprobe.exe',
-  [string]$Python
+  [string]$Python,
+  [ValidateSet('Edge','Chrome')][string]$Browser = 'Edge'
 )
 $ErrorActionPreference = 'Stop'
 if (!$Python) { $Python = Join-Path $PSScriptRoot '..\.venv-lean\Scripts\python.exe' }
@@ -14,13 +15,23 @@ $root = "$env:USERPROFILE\.yueying-bridge"
 $stage = "$root\extension"
 $config = "$root\config.json"
 $manifest = "$root\com.yueying.bridge.json"
-$key = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge'
+$edgeKey = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge'
+$chromeKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.yueying.bridge'
+if ($Browser -eq 'Chrome') {
+  $key = $chromeKey
+  $otherKey = $edgeKey
+  $extensionsUrl = 'chrome://extensions'
+} else {
+  $key = $edgeKey
+  $otherKey = $chromeKey
+  $extensionsUrl = 'edge://extensions'
+}
 $utf = [Text.UTF8Encoding]::new($false)
 function Write-BridgeJson($File,$Value) {
   [IO.File]::WriteAllText($File,($Value | ConvertTo-Json -Depth 6),$utf)
 }
-function Get-BridgeRegistration {
-  if (Test-Path -LiteralPath $key) { (Get-Item -LiteralPath $key).GetValue('') }
+function Get-BridgeRegistration($Path) {
+  if (Test-Path -LiteralPath $Path) { (Get-Item -LiteralPath $Path).GetValue('') }
 }
 if ($Action -eq 'Prepare') {
   New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -28,15 +39,15 @@ if ($Action -eq 'Prepare') {
   # Remove only the obsolete generated module from earlier installations.
   $legacy = Join-Path $stage 'config.mjs'
   if (Test-Path -LiteralPath $legacy -PathType Leaf) { Remove-Item -LiteralPath $legacy }
-  Write-Host "Load unpacked in edge://extensions and copy its actual ID: $stage"
+  Write-Host "Load unpacked in $extensionsUrl and copy its actual ID: $stage"
   return
 }
 if ($Action -eq 'Install') {
   if (!$ExtensionId -or !$Downloads -or !(Test-Path -LiteralPath $Downloads -PathType Container)) {
-    throw 'Supply -ExtensionId from Edge and -Downloads matching the actual local download directory.'
+    throw "Supply -ExtensionId from $Browser and -Downloads matching the actual local download directory."
   }
   if (Test-Path -LiteralPath $key) {
-    if ((Get-BridgeRegistration) -ne $manifest) { throw 'Another registration exists. Refusing to replace it.' }
+    if ((Get-BridgeRegistration $key) -ne $manifest) { throw 'Another registration exists. Refusing to replace it.' }
   }
   $Python = (Resolve-Path -LiteralPath $Python).Path
   $exe = Join-Path (Split-Path $Python) 'yueying-host.exe'
@@ -51,7 +62,7 @@ if ($Action -eq 'Install') {
   if ($PSBoundParameters.ContainsKey('Workspace')) { $options += @('--workspace', $Workspace) }
   & $Python -m yueying config install @options
   if ($LASTEXITCODE) { throw 'Invalid bridge configuration. Existing settings were not overwritten.' }
-  Write-BridgeJson $manifest @{name='com.yueying.bridge'; description='Yueying Edge bridge'; type='stdio';
+  Write-BridgeJson $manifest @{name='com.yueying.bridge'; description="Yueying $Browser bridge"; type='stdio';
     path=$exe; allowed_origins=@("chrome-extension://$ExtensionId/")}
   New-Item -Path $key -Force | Out-Null
   Set-Item -LiteralPath $key -Value $manifest
@@ -59,17 +70,19 @@ if ($Action -eq 'Install') {
   return
 }
 if ($Action -eq 'Uninstall') {
-  if ((Get-BridgeRegistration) -eq $manifest) {
+  if ((Get-BridgeRegistration $key) -eq $manifest) {
     $registered = Get-Item -LiteralPath $key
     if ($registered.SubKeyCount -ne 0 -or $registered.ValueCount -gt 1) { throw 'Unexpected extra registry contents.' }
     Remove-Item -LiteralPath $key
-    if (Test-Path -LiteralPath $manifest) { Remove-Item -LiteralPath $manifest }
+    if ((Test-Path -LiteralPath $manifest) -and (Get-BridgeRegistration $otherKey) -ne $manifest) {
+      Remove-Item -LiteralPath $manifest
+    }
   }
-  Write-Host 'Project registration removed if owned. Configuration, cache and unpacked extension retained. Remove the extension from Edge separately.'
+  Write-Host "Project $Browser registration removed if owned. Configuration, cache and unpacked extension retained. Remove the extension from $Browser separately."
   return
 }
 $missing = @()
-if ((Get-BridgeRegistration) -ne $manifest) { $missing += 'HKCU registration' }
+if ((Get-BridgeRegistration $key) -ne $manifest) { $missing += 'HKCU registration' }
 if (!(Test-Path -LiteralPath $manifest)) { $missing += 'host manifest' }
 if (!(Test-Path -LiteralPath $config)) { $missing += 'config.json' }
 else {
@@ -87,8 +100,13 @@ if (!(Test-Path -LiteralPath "$stage\sniffer.mjs" -PathType Leaf)) { $missing +=
 if ($LASTEXITCODE) { $missing += 'FFmpeg' }
 & $Python -c "from yueying.vulkan.backend import is_ready; import os,sys; sys.exit(not is_ready(os.getenv('YUEYING_MODEL','large-v3-turbo')))"
 if ($LASTEXITCODE) { $missing += 'whisper-cli / GGML model' }
+$savedBrowser = $env:YUEYING_BRIDGE_BROWSER
+$env:YUEYING_BRIDGE_BROWSER = $Browser
 & $Python -m yueying.mcp_server --browser --check
-if ($LASTEXITCODE) { $missing += 'Edge handshake' }
+$handshakeCode = $LASTEXITCODE
+if ($null -eq $savedBrowser) { Remove-Item Env:YUEYING_BRIDGE_BROWSER -ErrorAction SilentlyContinue }
+else { $env:YUEYING_BRIDGE_BROWSER = $savedBrowser }
+if ($handshakeCode) { $missing += "$Browser handshake" }
 if ($missing.Count) { throw ('Missing: ' + ($missing -join ', ')) }
 & $Python -m yueying config show
 if ($LASTEXITCODE) { throw 'Invalid preferences.' }
