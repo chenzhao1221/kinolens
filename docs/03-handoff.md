@@ -189,3 +189,57 @@ https://hlsjs.video-dev.org/demo/
 - Bridge.ps1 -Action Check：Cat Catch compatible API 2.7.4 + Edge PING/PONG OK + All checks passed.
 - I:\downloads\agent-video-bridge：0 残留
 - 待办：在 edge://extensions 刷新「阅影 · 视频研究助手（实验）」以加载 90eb4ca，再运行 run_final3.py DS HLS。
+
+---
+
+## 8. 刷新加载 90eb4ca 后的最终真机复测（2026-12-25 21:10–21:14，UTC+8）
+
+测试脚本已使用 Task.source，不再读取不存在的 Task.media。两项均到达 READY。
+
+### 8.1 抖音短链 DS：真机通过
+
+- 输入：https://v.douyin.com/pTvjaKlDFVo/
+- job_id：8c84eb63-201b-4b3e-a460-ba4224c3ea23
+- 落地 key：dy:7715725551889042751
+- 状态：OPENING_TAB 0.00s → SNIFFING 0.50s → DOWNLOADING 9.01s → VERIFYING 11.01s → INDEXING 12.01s → READY 37.03s
+- 首段文字耗时：37.03s
+- 首图耗时：37.22s
+- 时长：106.01s
+- 落盘：raw.mp4，4,192,485 B，h264 1280x720 + aac 2ch 44.1kHz
+- 原话段数：58
+- 首段样本：[0.00-1.36] 让AI写完稿；[1.36-3.38] 最麻烦的是你想改一个词；[3.38-6.02] 还得先打一大段话给他指路
+- 取帧：requested_sec=10.0，actual_sec=10.0，JPEG 29,948 B
+- I:\downloads\agent-video-bridge 残留：0
+
+### 8.2 公网 HLS：真机通过
+
+- 输入：https://hlsjs.video-dev.org/demo/
+- job_id：3031a8df-e217-4a86-a70d-72c2170868f3
+- key：mux:player
+- 状态：OPENING_TAB 0.00s → SNIFFING 0.50s → DOWNLOADING 2.00s → VERIFYING 13.51s → INDEXING 14.02s → READY 182.13s
+- 分块拉流阶段：DOWNLOADING 2.00s 到 VERIFYING 13.51s，约 11.5s
+- 首段文字耗时：182.14s
+- 首图耗时：182.28s
+- 时长：634.63s
+- 流格式：默认流来自 test-streams.mux.dev/x36xhzz，变体清单为 MPEG-TS 分片（.ts，含 EXT-X-ENDLIST）。任务结束后中间文件 stream.ts 已被重封装清理，最终文件为 source.mp4，20,049,865 B，h264 320x184 + aac 2ch 44.1kHz。320x184 对应主清单里的最低码率变体。
+- 原话段数：139
+- 首段样本：[0.00-5.00] This is for the first time I'm going to show you how to break it down.
+- 取帧：requested_sec=10.0，actual_sec=10.0，JPEG 9,093 B
+- I:\downloads\agent-video-bridge 残留：0
+
+### 8.3 环境
+
+- Bridge.ps1 -Action Check：Cat Catch compatible API 2.7.4 + Edge PING/PONG OK + All checks passed.
+- 下载目录残留：0
+- 未见 ffmpeg、ffprobe、whisper 残留进程。
+- 本次没有新的代码改动。
+
+### 8.4 站点总验收
+
+| 站点 | 真机结论 |
+|---|---|
+| 抖音普通作品页 D3 / D2 / D1 | 通过 |
+| 抖音短链 DS | 通过，落地 dy:7715725551889042751 |
+| B站单 P B1、合集 P1、合集 P2 | 通过；P1 与 P2 缓存、cid、时长、音轨隔离 |
+| 公网 HLS 播放页 hlsjs.video-dev.org/demo | 通过，TS 分块后重封装为 MP4 |
+| test-streams.mux.dev 静态目录页 | 按设计拒绝，无 video 播放器 |
