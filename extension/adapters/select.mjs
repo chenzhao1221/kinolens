@@ -52,7 +52,9 @@ export function inspectPlayer() {
       const visVids = allVideos.filter(x => getComputedStyle(x).visibility === "visible")
       if (visVids.length === 1) { v = visVids[0]; deferred = true }
     } else if (location.hostname === "hlsjs.video-dev.org") {
-      const visVids = allVideos.filter(x => getComputedStyle(x).visibility === "visible" && x.readyState >= 1)
+      // Background tabs pause hls.js before metadata, so readyState stays 0.
+      const visVids = allVideos.filter(x => getComputedStyle(x).visibility === "visible" &&
+        /^blob:https:\/\/hlsjs\.video-dev\.org\//.test(x.currentSrc || ""))
       if (visVids.length === 1) { v = visVids[0]; deferred = true }
     }
   }
@@ -94,7 +96,7 @@ export function choose(start, player, rows) {
   ensure(start === "short" ? key.startsWith("dy:") : key === start)
   ensure(!player.encrypted, "UNSUPPORTED_STREAM_TYPE")
   const site = key.split(":")[0]
-  const allowDeferred = !!player.deferred && site === "dy"
+  const allowDeferred = !!player.deferred && (site === "dy" || site === "mux")
   if (!allowDeferred) {
     ensure(Number.isFinite(player.duration) && player.duration > 0, "UNSUPPORTED_STREAM_TYPE")
     ensure(player.width && player.height)
@@ -142,7 +144,8 @@ export function choose(start, player, rows) {
   if (player.aweme) ensure("dy:" + player.aweme === key)
   ensure(/^https:/.test(player.src))
   const url = mediaURL(player.src, site)
-  if (!allowDeferred || captured.size > 0) ensure(captured.has(url))
+  // Deferred detail pages may prefetch other works; the unique visible https currentSrc is the target.
+  if (!allowDeferred) ensure(captured.has(url))
   const mime = captured.get(url) || ""
   const path = new URL(url).pathname.toLowerCase()
   if (mime.includes("mpegurl") || path.endsWith(".m3u8")) return {type: "segmented", site, meta, url}
