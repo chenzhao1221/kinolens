@@ -273,7 +273,7 @@ flowchart LR
 
 ~~~powershell
 node --test tests/sniffer.test.mjs tests/extension.test.mjs
-& .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short  # 含 tests/test_phase08_performance.py
+& .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short  # 含 08 性能与 10 共享 Broker 测试 (tests/test_phase10_shared_broker.py)
 .\scripts\Bridge.ps1 Check
 .\scripts\Bridge.ps1 Check -Browser Chrome   # 仅只读检查 Chrome 注册项与握手，不执行 Install/Uninstall
 ~~~

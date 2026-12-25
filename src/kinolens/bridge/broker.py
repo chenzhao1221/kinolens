@@ -28,8 +28,9 @@ BROKER_PROTOCOL_VERSION = 1
 DEFAULT_IDLE_SECONDS = 300.0
 BAD = "INVALID_ARGUMENT"
 
-# Windows process creation flags for surviving parent exit and stdio closure.
-_DETACHED_PROCESS = 0x00000008
+# Windows process creation flags for surviving parent exit and stdio closure without ever flashing a console.
+# NOTE: DETACHED_PROCESS cannot be combined with CREATE_NO_WINDOW on Windows; CREATE_NO_WINDOW +
+# CREATE_NEW_PROCESS_GROUP + STARTF_USESHOWWINDOW/SW_HIDE keeps the Broker completely invisible and detached.
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_NO_WINDOW = 0x08000000
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -87,11 +88,21 @@ def _startup_mutex(pipe_name: str, timeout_ms: int = 15000):
             handle.Close()
 
 
+def _hidden_startupinfo():
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return si
+
+
 def spawn_broker_process(env=None):
-    """Spawn a detached background Broker process that survives parent exit and stdio closure."""
+    """Spawn a hidden background Broker process that survives parent exit and stdio closure."""
     cmd = [sys.executable, "-m", "kinolens.bridge.broker"]
     proc_env = dict(os.environ if env is None else env)
-    base_flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
+    base_flags = _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP
+    si = _hidden_startupinfo()
     try:
         return subprocess.Popen(
             cmd,
@@ -100,6 +111,7 @@ def spawn_broker_process(env=None):
             stderr=subprocess.DEVNULL,
             close_fds=True,
             creationflags=base_flags | _CREATE_BREAKAWAY_FROM_JOB,
+            startupinfo=si,
             env=proc_env,
         )
     except OSError:
@@ -112,6 +124,7 @@ def spawn_broker_process(env=None):
                 stderr=subprocess.DEVNULL,
                 close_fds=True,
                 creationflags=base_flags,
+                startupinfo=si,
                 env=proc_env,
             )
         except OSError:
@@ -258,7 +271,8 @@ class Broker:
     def _status_extra(self) -> dict:
         with self.lock:
             client_count = len(self.sessions)
-        stats = self.manager.queue_stats()
+        mgr = getattr(self, "manager", None)
+        stats = mgr.queue_stats() if mgr is not None else {"queued": 0, "running": 0}
         return {
             "mode": "broker",
             "broker_protocol": BROKER_PROTOCOL_VERSION,
@@ -321,9 +335,15 @@ class Broker:
                 return
             if hello.get("protocol") != BROKER_PROTOCOL_VERSION:
                 ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BROKER_PROTOCOL_MISMATCH"})
+                with contextlib.suppress(Exception):
+                    import win32file
+                    win32file.FlushFileBuffers(handle)
                 return
             if hello.get("config_fingerprint") != self.fingerprint:
                 ipc.write_pipe(handle, {"v": 1, "type": "HELLO_ERR", "error": "BROKER_CONFIG_MISMATCH"})
+                with contextlib.suppress(Exception):
+                    import win32file
+                    win32file.FlushFileBuffers(handle)
                 return
             session = Session(id=str(uuid.uuid4()), client_pid=hello.get("client_pid"))
             with self.lock:
@@ -624,7 +644,6 @@ class BrokerClient:
                         last_err = exc
                     except Exception as exc:
                         last_err = exc
-                    self._check_legacy_conflict()
                     time.sleep(0.08)
                 if isinstance(last_err, Failure):
                     raise last_err

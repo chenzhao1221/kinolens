@@ -326,6 +326,9 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `VIDEO_NOT_FETCHED` | 任务此前仅获取了字幕或独立音轨，尚未获取原始视频 | 需要画面时调用 `watch_video(url, refresh_media=true)` 按需获取视频（不重复转写） |
 | `MEDIA_EXPIRED` | 原片已过期或缺失，缓存中没有所需画面 | 可继续读取文字和已有画面。确认授权后可用 `refresh_media: true` 重新提交页面 |
 | `JOB_EXPIRED` | 任务不存在，或已被 TTL / 容量回收 | 重新提交 |
+| `BRIDGE_LEGACY_CONFLICT` | 旧版独占式 MCP 正在占用主管道，无法共享连接 | 升级并重启该旧版客户端（不会自动强杀进程） |
+| `BROKER_PROTOCOL_MISMATCH` | 本地共享 Broker 协议版本不兼容 | 关闭旧客户端待 Broker 空闲退出后重试 |
+| `BROKER_CONFIG_MISMATCH` | 当前配置与运行中 Broker 不一致 | 关闭客户端等待 Broker 空闲退出或重启后重试 |
 | `NOT_READY` | 任务尚未 `READY` 就读取转写或取帧 | 继续轮询 |
 | 修复已同步但仍复现旧问题 | 浏览器没有刷新扩展，仍在运行旧代码 | 在浏览器扩展页点击该扩展的刷新 |
 | `Check` 报 `host executable / origin` | 扩展被移除后重新加载，ID 已变化 | 用新 ID 重新 `Install` |
@@ -335,4 +338,5 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 - [开发与架构文档](development.md)：模块划分、数据流、边界约束、调试与回归。
 - [隐私说明](privacy.md)：本地处理、输出目录与数据去向。
 - [第 08 阶段性能优化说明](08-performance.md)：多清晰度选择、平台字幕优先、独立音轨与按需视频获取、HLS 有界并发。
+- [第 10 阶段多客户端共享 Broker 说明](10-shared-bridge.md)：多 Agent 并发接入、会话隔离、缓存分辨率匹配与受控本地取帧。
 
