@@ -42,6 +42,9 @@ def browser():
 
 
 def config_path():
+    override = os.getenv("KINOLENS_BRIDGE_CONFIG", "").strip()
+    if override:
+        return Path(override)
     # Preserve the existing Edge installation and its cache.
     return CONFIG if browser() == "Edge" else CONFIG.parent / "chrome" / "config.json"
 

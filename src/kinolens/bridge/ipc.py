@@ -10,6 +10,7 @@ from .policy import Failure, require, browser
 
 MAX_MESSAGE = 900_000
 STATUS_SUFFIX = ".status"
+CLIENT_SUFFIX = ".client"
 
 
 def encode(message):
@@ -42,13 +43,31 @@ def identity():
     return sec.GetTokenInformation(token, sec.TokenUser)[0]
 
 
+def _pipe_suffix():
+    raw = os.getenv("KINOLENS_BRIDGE_PIPE_SUFFIX", "").strip()
+    if not raw:
+        return ""
+    import re
+    require(bool(re.fullmatch(r"[A-Za-z0-9._-]{1,48}", raw)), "BRIDGE_PIPE_ERROR")
+    return "." + raw
+
+
 def address():
     import win32security as sec
-    return r"\\.\pipe\com.kinolens.bridge." + sec.ConvertSidToStringSid(identity()) + (".chrome" if browser() == "Chrome" else "")
+    return (
+        r"\\.\pipe\com.kinolens.bridge."
+        + sec.ConvertSidToStringSid(identity())
+        + (".chrome" if browser() == "Chrome" else "")
+        + _pipe_suffix()
+    )
 
 
 def status_address():
     return address() + STATUS_SUFFIX
+
+
+def client_address():
+    return address() + CLIENT_SUFFIX
 
 
 def _winerror(exc):
@@ -70,12 +89,24 @@ def _security_attributes():
     return attr
 
 
-def _create_pipe(name, max_instances=1):
+def _create_pipe(name, max_instances=1, first=True):
     import win32pipe as pipe
-    # FILE_FLAG_FIRST_PIPE_INSTANCE (open mode) and PIPE_REJECT_REMOTE_CLIENTS (pipe mode).
+    # FILE_FLAG_FIRST_PIPE_INSTANCE (0x80000) when first=True, FILE_FLAG_OVERLAPPED (0x40000000),
+    # and PIPE_REJECT_REMOTE_CLIENTS (8).
+    flags = pipe.PIPE_ACCESS_DUPLEX | 0x40000000 | (0x80000 if first else 0)
     return pipe.CreateNamedPipe(
-        name, pipe.PIPE_ACCESS_DUPLEX | 0x80000 | 0x40000000,
+        name, flags,
         pipe.PIPE_TYPE_BYTE | 8, max_instances, 65536, 65536, 0, _security_attributes())
+
+
+def create_client_pipe(name=None, first=False, max_instances=64):
+    name = name or client_address()
+    try:
+        return _create_pipe(name, max_instances=max_instances, first=first)
+    except Exception as exc:
+        win = _winerror(exc)
+        exists = _pipe_exists(name) if win == 5 else False
+        raise Failure(_classify_create_error(exc, exists)) from None
 
 
 def _pipe_exists(name):
@@ -113,17 +144,28 @@ def listen(name=None):
         raise Failure(_classify_create_error(exc, exists)) from None
 
 
-def connect():
+def connect_pipe(name, timeout_ms=300):
     import win32file as f
     import win32security as sec
-    # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
     import win32pipe
-    win32pipe.WaitNamedPipe(address(), 300)
-    h = f.CreateFile(address(), f.GENERIC_READ | f.GENERIC_WRITE | 0x20000, 0, None,
+    # SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION
+    win32pipe.WaitNamedPipe(name, max(1, int(timeout_ms)))
+    h = f.CreateFile(name, f.GENERIC_READ | f.GENERIC_WRITE | 0x20000, 0, None,
                      f.OPEN_EXISTING, 0x110000 | f.FILE_FLAG_OVERLAPPED, None)
-    descriptor = sec.GetSecurityInfo(h, sec.SE_KERNEL_OBJECT, sec.OWNER_SECURITY_INFORMATION)
-    require(descriptor.GetSecurityDescriptorOwner() == identity(), "BRIDGE_OFFLINE")
+    try:
+        descriptor = sec.GetSecurityInfo(h, sec.SE_KERNEL_OBJECT, sec.OWNER_SECURITY_INFORMATION)
+        require(descriptor.GetSecurityDescriptorOwner() == identity(), "BRIDGE_OFFLINE")
+    except Exception:
+        try:
+            h.Close()
+        except Exception:
+            pass
+        raise
     return h
+
+
+def connect():
+    return connect_pipe(address(), 300)
 
 
 def operation():
@@ -154,8 +196,10 @@ def write_pipe(h, msg):
 
 class Link:
     """The only reader demultiplexes attempts. A slow consumer cannot grow the queue."""
-    def __init__(self, extension):
+    def __init__(self, extension, status_provider=None):
         self.extension = extension
+        self.status_provider = status_provider
+        self.native_connected = threading.Event()
         self.online = threading.Event()
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -188,6 +232,7 @@ class Link:
                 except Exception as e:
                     if getattr(e, "winerror", None) != 535:  # client already connected
                         raise
+                self.native_connected.set()
                 hello = read_pipe(self.h)
                 require(hello == {"v": 1, "type": "HELLO", "extension": self.extension})
                 write_pipe(self.h, {"v": 1, "type": "PING"})
@@ -209,6 +254,7 @@ class Link:
                 pass
             finally:
                 self.online.clear()
+                self.native_connected.clear()
                 current = self.active
                 try:
                     win32pipe.DisconnectNamedPipe(self.h)
@@ -232,15 +278,25 @@ class Link:
                         raise
                 msg = read_pipe(self._status_h)
                 if isinstance(msg, dict) and msg.get("type") == "STATUS":
-                    write_pipe(self._status_h, {
+                    payload = {
                         "v": 1,
                         "type": "STATUS",
                         "pid": os.getpid(),
                         "online": bool(self.online.is_set()),
+                        "native_host_connected": bool(self.native_connected.is_set()),
+                        "extension_online": bool(self.online.is_set()),
                         "extension": self.extension,
                         "browser": browser(),
                         "started": self.created,
-                    })
+                    }
+                    if callable(self.status_provider):
+                        try:
+                            extra = self.status_provider()
+                            if isinstance(extra, dict):
+                                payload.update(extra)
+                        except Exception:
+                            pass
+                    write_pipe(self._status_h, payload)
                     # Keep the pipe connected until the probe has read the reply and closed.
                     try:
                         while True:
@@ -350,13 +406,22 @@ def probe_status(extension=None, timeout_ms=1000):
         if extension is not None and reply.get("extension") != extension:
             return {"state": "unconfirmed", "reason": "bridge extension mismatch"}
         online = reply.get("online") is True
-        return {
+        out = {
             "state": "online" if online else "offline",
             "online": online,
             "pid": reply.get("pid"),
             "extension": reply.get("extension"),
             "browser": reply.get("browser"),
+            "mode": reply.get("mode", "legacy"),
+            "native_host_connected": bool(reply.get("native_host_connected", online)),
+            "extension_online": bool(reply.get("extension_online", online)),
         }
+        if reply.get("mode") == "broker":
+            out["broker_protocol"] = reply.get("broker_protocol")
+            out["clients"] = reply.get("clients", 0)
+            out["queued"] = reply.get("queued", 0)
+            out["running"] = reply.get("running", 0)
+        return out
     except Exception as exc:
         win = _winerror(exc)
         if win == 5:
