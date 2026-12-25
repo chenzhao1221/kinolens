@@ -67,7 +67,7 @@ async function open(j) {
   const condition = {tabIds:[tab.id], resourceTypes:["main_frame"]}
   const regexFilter = j.start.startsWith("bili:") ? "^https://www\\.bilibili\\.com/video/BV[a-zA-Z0-9]{10}/?([?#].*)?$"
     : j.start.startsWith("mux:") ? "^https://(test-streams\\.mux\\.dev/|hlsjs\\.video-dev\\.org/demo/)$"
-    : "^https://(v\\.douyin\\.com/[a-zA-Z0-9_-]+|www\\.iesdouyin\\.com/share/video/[0-9]{1,24}|www\\.douyin\\.com/video/[0-9]{1,24})/?([?#].*)?$"
+    : "^https://(v\\.douyin\\.com/[a-zA-Z0-9_-]+|www\\.iesdouyin\\.com/share/video/[0-9]+|www\\.douyin\\.com/video/[0-9]+)/?([?#].*)?$"
   await dnr.updateSessionRules({removeRuleIds:ruleIds, addRules:[
     {id:7101, priority:1, action:{type:"block"}, condition},
     {id:7102, priority:2, action:{type:"allow"}, condition:{...condition, regexFilter}}
