@@ -362,7 +362,7 @@ def test_media_config(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "CONFIG", path)
     data = dict(downloads=str(tmp_path), workspace=str(tmp_path), extension="a" * 32)
     path.write_text(json.dumps(data))
-    assert Config.load().ttl == 604800 and Config.load().media_ttl == 1800
+    assert Config.load().ttl == 2592000 and Config.load().media_ttl == 1800
     path.write_text(json.dumps(data | {"media_ttl": 90}))
     assert Config.load().media_ttl == 90
     for invalid in (0, -1, True, 1.5):
@@ -392,7 +392,7 @@ def test_media_and_analysis_expiry(mgr, ready, clock, tmp_path):
     assert status["media_available"] is False and status["media_expires_at"] is None
     assert not j.source.exists() and j.size == mgr._size(j) == size - len(b"local video")
     assert "hello" in str(call(app, "get_transcript", job_id=j.id))
-    clock.value += 604799
+    clock.value += 2591999
     mgr.sweep()
     assert (root / "index/manifest.json").exists()
     clock.value += 1
@@ -447,7 +447,7 @@ def test_frame_cache_restart_and_expiry(mgr, ready, clock, monkeypatch):
             failure = call(app, "get_frames", **(args | change))
             assert failure.is_error and json.loads(failure.content[0].text)["error"]["code"] == "MEDIA_EXPIRED"
         assert calls == [1, .75] and restored.link.out.empty()
-        clock.value += 604800
+        clock.value += 2592000
         restored.sweep()
         assert not (mgr.base / j.id).exists()
     finally:
@@ -565,6 +565,44 @@ def test_interrupted_index_cleanup(mgr, ready, monkeypatch, cancel):
     mgr.link.inbox.put(fixture(mgr, jid, VIDEO))
     assert wait(mgr, jid)["state"] == ("CANCELED" if cancel else "FAILED")
     assert not (mgr.base / jid).exists()
+
+
+def test_export_requires_opt_in_and_explicit_request(mgr, ready, clock, tmp_path, monkeypatch):
+    from yueying.bridge import policy
+    from yueying.bridge.preferences import configure
+
+    monkeypatch.setattr(policy, "CONFIG", tmp_path / "config.json")
+    configure("install", downloads=mgr.cfg.downloads, workspace=mgr.cfg.workspace,
+              extension=mgr.cfg.extension, ffprobe=mgr.cfg.ffprobe)
+    j = ready()
+    expiry = j.media_expires_at
+    output = tmp_path / "用户导出"
+    output.mkdir()
+    args = dict(job_id=j.id, directory=str(output), confirm=True)
+    assert call(tools.browser_tools(mgr), "export_media", **args).is_error
+    configure("set", allow_media_export=True)
+    mgr.cfg = Config.load()
+    app = tools.browser_tools(mgr)
+    assert "export_media" in {t.name for t in asyncio.run(app.list_tools())}
+    assert not list(output.iterdir())
+    for change in (dict(confirm=False), dict(confirm="true"), dict(directory=str(j.source.parent)),
+                   dict(directory="relative"), dict(directory=str(tmp_path / "absent"))):
+        assert call(app, "export_media", **(args | change)).is_error
+    assert not list(output.iterdir())
+    clock.value += 900
+    result = call(app, "export_media", **args)
+    exported = Path(json.loads(result.content[0].text)["path"])
+    assert exported.parent == output and exported.read_bytes() == VIDEO.read_bytes()
+    assert call(app, "export_media", **args).is_error  # no overwrite
+    assert j.media_expires_at == expiry and j.size == mgr._size(j)
+    configure("set", allow_media_export=False)
+    assert "EXPORT_DISABLED" in str(call(app, "export_media", **args))
+    configure("set", allow_media_export=True)
+    clock.value = expiry
+    assert "MEDIA_EXPIRED" in str(call(app, "export_media", **args))
+    clock.value += mgr.cfg.ttl
+    mgr.sweep()
+    assert not j.source.parent.exists() and exported.read_bytes() == VIDEO.read_bytes()
 
 
 def test_crash_cleanup_only_owned_files(mgr, ready):

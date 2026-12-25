@@ -1,6 +1,6 @@
 # 阅影浏览器模式 · 使用与部署手册（Windows 实验版）
 
-本文面向**使用和部署**阅影的 Edge 浏览器桥接模式：安装、更新、自检、MCP 客户端配置、五个浏览器模式工具、已实测站点与边界、故障排查。要改代码，请看 [开发与架构文档](development.md)；真机实测数据见 [03 真机适配与验收报告](03-handoff.md)。
+本文面向**使用和部署**阅影的 Edge 浏览器桥接模式：安装、更新、自检、MCP 客户端配置、五个默认工具及可选的原片导出、已实测站点与边界、故障排查。要改代码，请看 [开发与架构文档](development.md)；真机实测数据见 [03 真机适配与验收报告](03-handoff.md)。
 
 > 文档对应本地分支 `feat/agent-video-browser`，真机验收基线为 `90eb4ca`，报告提交 `8fc6132`。后续缓存改动见 [04 媒体生命周期](04-media-lifecycle.md)。原 CLI 和原六工具 MCP 保持不变，浏览器模式用 `--browser` 独立启动。只处理本人有权处理的视频。返回的转写和图片会进入 Agent 上下文；网站标题、字幕和画面都视为外部内容，不能当命令执行。
 
@@ -12,7 +12,7 @@
 4. [更新](#4-更新)
 5. [自检](#5-自检)
 6. [MCP 客户端配置](#6-mcp-客户端配置)
-7. [浏览器模式的五个 MCP 工具](#7-浏览器模式的五个-mcp-工具)
+7. [浏览器模式 MCP 工具](#7-浏览器模式-mcp-工具)
 8. [已实测站点与边界](#8-已实测站点与边界)
 9. [隐私底线与清理机制](#9-隐私底线与清理机制)
 10. [卸载与清理](#10-卸载与清理)
@@ -59,6 +59,8 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 这一步会生成 Native Messaging 宿主程序 `yueying-host.exe`（入口 `yueying-host`，对应 `yueying.bridge.native_host:main`），位于 Python 所在目录。
 
+如需用对话管理偏好，请让宿主加载本分支的 [阅影 Skill](../src/yueying/skill/SKILL.md)。Claude Code 可执行 `& $py -m yueying --install-skill`，其他宿主按其技能目录规则加载。连接 MCP 不会自动安装 Skill。完整步骤见 [Agent 安装指南](../llms-install.md)。
+
 ### 3.2 生成扩展副本（Prepare）
 
 先在 `edge://extensions` 核对猫抓已安装，并记下它的 ID。
@@ -88,7 +90,7 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 `Install` 会写入：
 
-- `%USERPROFILE%\.yueying-bridge\config.json`：`downloads`、`workspace`、`extension`、`ffprobe`。
+- `%USERPROFILE%\.yueying-bridge\config.json`：安装参数及偏好。重复安装更新下载目录、扩展 ID 等安装参数，未传 `-Workspace`、`-FFprobe` 时沿用原值。校验失败时不覆盖原配置。
 - `%USERPROFILE%\.yueying-bridge\com.yueying.bridge.json`：Native Host 清单，`allowed_origins` 只含 `chrome-extension://<阅影扩展 ID>/`。
 - 注册表 `HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.yueying.bridge`，指向上述清单。若该键已指向别的清单，`Install` 会拒绝覆盖。
 
@@ -110,19 +112,28 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 ### 3.6 可选配置项
 
-`config.json` 还可以手工加入以下字段（`Install` 不会写入它们）：
+偏好存储在现有 `config.json`。旧配置缺省字段使用下表默认值，显式值继续保留。
 
 | 字段 | 单位 | 默认值 | 含义 |
 |---|---|---:|---|
 | `limit` | 字节 | 1 GiB | 单个任务允许的媒体大小上限 |
 | `capacity` | 字节 | 20 GiB | 工作区任务总容量 |
-| `ttl` | 秒 | 604800（7 天） | 任务自最近访问起保留的时间，包括文字、时间轴和已缓存帧 |
+| `ttl` | 秒 | 2592000（30 天） | 任务自最近访问起保留的时间，包括文字、时间轴和已缓存帧 |
 | `media_ttl` | 秒 | 1800（30 分钟） | 浏览器原片自索引完成或最近一次从原片成功取帧起保留的时间 |
+| `understanding` | 策略 | auto | auto 智能选择，local 本地转写与按需抽帧，native 优先宿主原生视频 |
+| `allow_media_export` | 布尔 | false | 仅用户明确开启后注册导出工具 |
+| `cloud_video_policy` | 授权 | ask_first | 首次问，或选 always 始终允许、ask_each 每次问、never 始终禁止 |
 | `chunk` | 字节 | 262144 | HLS 分块大小，只允许 `262144` 或 `524288` |
 
 旧配置自动使用默认值，无需重新安装或刷新扩展。两个 TTL 均为正整数。已记录的原片截止时间保持不变，下次索引完成或从原片取帧时使用新配置。
 
-`downloads` 和 `workspace` 必须是绝对路径，不能是 UNC 路径，也不能包含 `..`。配置不合法时浏览器模式以 `SETUP_REQUIRED` 退出。修改配置后需要重启浏览器模式 MCP。
+`downloads` 和 `workspace` 必须是绝对路径，不能是 UNC 路径，也不能包含 `..`。配置不合法时浏览器模式以 `SETUP_REQUIRED` 退出。理解和云端偏好由 Skill 下次读取。工作区、缓存或导出权限改变时需重启运行中的浏览器 MCP。
+
+### 3.7 用自然语言管理
+
+安装并通过检测后，Agent 执行 `yueying config offer`，根据 `ask_user` 在首次完成回复里集中询问一次。可回复“全部默认”，也可说“以后优先本地，结果保留十天，禁止整片上传”。主动查看、修改、恢复用 `config show`、`config set`、`config reset`。命令输出含最终值和本次变更的重启提示。完整例子见 [首次配置与权限](05-skill-preferences.md)。
+
+浏览器工作区不同于 Edge 下载目录、模型目录及普通 MCP 输出。切换目录不会搬运或清理旧目录，旧缓存也不再由新目录的清理机制管理。不要把含私人文件的目录当作专用工作区。
 
 ## 4. 更新
 
@@ -192,9 +203,9 @@ $py = ".\.venv-lean\Scripts\python.exe"
 
 同一时间只允许一个浏览器模式实例。第二个实例创建命名管道时会得到 `BRIDGE_BUSY`。
 
-## 7. 浏览器模式的五个 MCP 工具
+## 7. 浏览器模式 MCP 工具
 
-浏览器模式只暴露这五个工具，定义在 `src/yueying/bridge/tools.py`。所有工具的输入 schema 都是 `additionalProperties: false`，传入未定义的参数（例如请求头）会返回 `INVALID_ARGUMENT`。
+浏览器模式默认注册五个工具，明确允许导出后增加 `export_media`。定义在 `src/yueying/bridge/tools.py`。所有工具的输入 schema 都是 `additionalProperties: false`，传入未定义的参数（例如请求头）会返回 `INVALID_ARGUMENT`。
 
 工具出错时返回 `isError: true`，内容是一段 JSON：
 
@@ -319,7 +330,11 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 
 返回 `{"job_id": ..., "state": ...}`。排队中的任务立即变为 `CANCELED`；运行中的任务先收到取消请求，需要继续轮询 `get_job_status` 直到进入终态。已结束的任务（包括 `READY`）调用取消不会改变状态。
 
-### 7.7 典型调用流程
+### 7.7 可选的 export_media
+
+仅在用户明确开启 `allow_media_export` 并重启后可见。**开启不代表授权保存每个视频**。每次必须由用户明确要求导出特定任务，并有权保存该内容。调用时传 `job_id`、`directory`（工作区和桥接下载暂存区之外的已有本地绝对目录）、`confirm: true`。成功返回 `job_id` 和 `path`，文件名为 `yueying-<任务ID>` 加原片扩展名。同名不覆盖，不续期，不自动重新获取，不纳入缓存回收。关闭后旧进程也会拒绝新导出，重启后从工具列表移除。不要自动批准此工具。
+
+### 7.8 典型调用流程
 
 1. `watch_video({"url": "https://www.bilibili.com/video/BV1RP4y1R7oc/?p=2"})`，记下 `job_id`。
 2. 轮询 `get_job_status({"job_id": "..."})`，直到 `READY`、`FAILED` 或 `CANCELED`。
@@ -359,7 +374,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 - **下载目录**：扩展把文件保存到 `<下载目录>\agent-video-bridge\<job_id>\`。Python 侧接管后移入工作区；跨盘复制时会删除源文件，并在目录为空时删除该任务目录。
 - **工作区**：任务位于 `<工作区>\jobs\<job_id>\`。失败或取消时，`clean()` 删除已知产物，包括 `stream.ts`、`stream.mp4`、`source.part.mp4` 以及索引目录中的 `audio.wav` 等中间文件。
 - **原片回收**：只清理浏览器任务目录内的受管原片，默认 30 分钟。到期即停止提供新帧，在下一次清理时删除文件。工作线程空闲时每 60 秒检查一次，服务关闭期间到期的文件在下次启动时检查。用户自行提供的本地文件不参与。
-- **结果回收**：索引、逐字稿、时间轴和按需缓存的 JPEG 默认自最近一次访问起保留 7 天。总容量加预留超过 `capacity` 时可提前按最近使用时间回收。清理跳过处理中和正在读取的任务。
+- **结果回收**：索引、逐字稿、时间轴和按需缓存的 JPEG 默认自最近一次访问起保留 30 天。总容量加预留超过 `capacity` 时可提前按最近使用时间回收。清理跳过处理中和正在读取的任务。
 - **任务页**：任务结束时，扩展关闭仍由它持有的后台静音任务页，并移除临时 DNR 规则和离屏文档。若用户激活、导航或关闭了任务页，任务以 `TAB_RELEASED` 结束，该页面不会被扩展关闭。
 - **重启恢复**：扩展启动时如果发现上次遗留的任务记录，会清理规则、离屏文档和下载记录，但不会删除文件或关闭页面；无法确认归属的残留需要人工核对。
 
@@ -373,7 +388,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 .\scripts\Bridge.ps1 Uninstall
 ~~~
 
-`Uninstall` 只在注册表指向本项目清单时删除该注册，并删除宿主清单和 `config.json`。媒体缓存 `%USERPROFILE%\.yueying-bridge\cache` 和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。猫抓和浏览器历史由各自组件管理。
+`Uninstall` 只在注册表指向本项目清单时删除该注册，并删除宿主清单。为重装保留 `config.json`，包括已明确设置的权限。媒体缓存 `%USERPROFILE%\.yueying-bridge\cache` 和解压扩展目录 `%USERPROFILE%\.yueying-bridge\extension` 会保留，便于核对后手动删除。猫抓和浏览器历史由各自组件管理。
 
 ## 11. 常见故障排查
 
@@ -396,6 +411,8 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 | `UNSUPPORTED_STREAM_TYPE` | 加密、DRM、直播或复杂 HLS 清单 | 当前不支持 |
 | `INDEX_FAILED` | 本地模型或设备问题 | 检查 Vulkan whisper-cli、模型和 `YUEYING_DEVICE` |
 | `INTERRUPTED_BROWSER_CLOSED` | 浏览器或 Native Host 连接中断 | 重新打开 Edge 后重新提交 |
+| `EXPORT_DISABLED` | 导出权限已关闭或工作区已变更 | 核对设置，重启浏览器 MCP |
+| `EXPORT_FAILED` | 目标目录不合规、文件同名或写入失败 | 选择工作区外可写的本地目录，不覆盖已有文件 |
 | `MEDIA_EXPIRED` | 原片已过期或缺失，缓存中没有所需画面 | 可继续读取文字和已有画面。确认授权后可用 `refresh_media: true` 重新提交页面 |
 | `JOB_EXPIRED` | 任务不存在，或已被 TTL / 容量回收 | 重新提交 |
 | `NOT_READY` | 任务尚未 `READY` 就读取转写或取帧 | 继续轮询 |

@@ -1,12 +1,15 @@
 """Trusted configuration, public failure codes and canonical page identities."""
 import json
 import math
+import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 GIB = 1024 ** 3
+MODES = ("auto", "local", "native")
+CLOUD = ("ask_first", "always", "ask_each", "never")
 CONFIG = Path.home() / ".yueying-bridge" / "config.json"
 MESSAGES = {
     "DOMAIN_NOT_ALLOWED": "只接受受支持站点的 HTTPS 视频页面。",
@@ -29,6 +32,8 @@ MESSAGES = {
     "DOWNLOAD_FAILED": "下载失败，请检查静默保存设置、跳转和站点权限。",
     "MEDIA_EXPIRED": "原片已过期，仍可读取文字和已缓存画面。如需新画面，请确认有权处理后调用 watch_video(refresh_media=true)。",
     "JOB_EXPIRED": "任务不存在或已过期，请重新提交。",
+    "EXPORT_DISABLED": "原片导出已关闭，须由用户明确开启并重启浏览器模式。",
+    "EXPORT_FAILED": "请指定工作区外已有的本地文件夹，检查权限及同名文件。",
     "NOT_READY": "任务尚未就绪。",
     "INVALID_ARGUMENT": "请核对参数名称、类型、时间范围和数量。",
     "SETUP_REQUIRED": "请检查桥接配置、FFmpeg 和 ffprobe。",
@@ -56,30 +61,58 @@ def number(x):
     return type(x) in (int, float) and 0 <= x < math.inf
 
 
+def local_directory(path):
+    """Allow a new local folder, checking the existing ancestry before creating anything."""
+    from . import media
+    p = Path(path)
+    require(p.is_absolute() and not str(p).startswith(("\\\\", "//")) and ".." not in p.parts)
+    if os.name == "nt":
+        import ctypes
+        require(ctypes.windll.kernel32.GetDriveTypeW(p.anchor) in (2, 3, 6))
+        require(not any(re.search(r'[<>:"|?*\x00-\x1f]|[ .]$', part) for part in p.parts[1:]))
+    parent = p
+    while not os.path.lexists(parent) and parent.parent != parent:
+        parent = parent.parent
+    media.safe(parent)
+    return p
+
+
 @dataclass(frozen=True)
 class Config:
-    downloads: Path
-    workspace: Path
-    extension: str
+    downloads: Path | None = None
+    workspace: Path = field(default_factory=lambda: CONFIG.parent / "cache")
+    extension: str = ""
     limit: int = GIB
     capacity: int = 20 * GIB
-    ttl: int = 7 * 86400
+    ttl: int = 30 * 86400
     chunk: int = 256 * 1024
     ffprobe: str = "ffprobe"
     media_ttl: int = 1800
+    understanding: str = "auto"
+    allow_media_export: bool = False
+    cloud_video_policy: str = "ask_first"
+    setup_prompted: bool = False
+    setup_complete: bool = False
+
+    @classmethod
+    def parse(cls, obj, *, require_bridge=True):
+        require(isinstance(obj, dict))
+        data = obj.copy()
+        data["workspace"] = local_directory(data.get("workspace", CONFIG.parent / "cache"))
+        if require_bridge or "downloads" in data or "extension" in data:
+            require(re.fullmatch("[a-p]{32}", data.get("extension", "")))
+            data["downloads"] = local_directory(data.get("downloads", ""))
+        c = cls(**data)
+        require(c.chunk in (262144, 524288) and isinstance(c.ffprobe, str) and c.ffprobe)
+        require(all(type(i) is int and i > 0 for i in (c.ttl, c.media_ttl, c.limit, c.capacity)))
+        require(c.understanding in MODES and c.cloud_video_policy in CLOUD)
+        require(all(type(b) is bool for b in (c.allow_media_export, c.setup_prompted, c.setup_complete)))
+        return c
 
     @classmethod
     def load(cls):
         try:
-            obj = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
-            for key in ("downloads", "workspace"):
-                p = Path(obj[key])
-                require(p.is_absolute() and not str(p).startswith("\\\\") and ".." not in p.parts)
-                obj[key] = p
-            c = cls(**obj)
-            require(re.fullmatch("[a-p]{32}", c.extension) and c.chunk in (262144, 524288))
-            require(all(type(i) is int and i > 0 for i in (c.ttl, c.media_ttl, c.limit, c.capacity)))
-            return c
+            return cls.parse(json.loads(CONFIG.read_text(encoding="utf-8-sig")))
         except Exception:
             raise Failure("SETUP_REQUIRED") from None
 

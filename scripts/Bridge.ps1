@@ -5,7 +5,7 @@ param(
   [ValidatePattern('^[a-p]{32}$')][string]$CatId,
   [string]$Profile = 'Default',
   [string]$Downloads,
-  [string]$Workspace = "$env:USERPROFILE\.yueying-bridge\cache",
+  [string]$Workspace,
   [string]$HostExe,
   [string]$FFprobe = 'ffprobe.exe',
   [string]$Python
@@ -56,10 +56,15 @@ if ($Action -eq 'Install') {
   $exe = Join-Path (Split-Path $Python) 'yueying-host.exe'
   if ($HostExe) { $exe = (Resolve-Path -LiteralPath $HostExe).Path }
   if (!(Test-Path -LiteralPath $exe)) { throw 'Install this checkout with pip install -e ".[bridge]" first.' }
+  if (!$PSBoundParameters.ContainsKey('FFprobe') -and (Test-Path -LiteralPath $config)) {
+    $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
+    if ($saved.ffprobe) { $FFprobe = $saved.ffprobe }
+  }
   $probe = (Get-Command $FFprobe -CommandType Application).Source
-  New-Item -ItemType Directory -Path $root -Force | Out-Null
-  Write-BridgeJson $config @{downloads=(Resolve-Path -LiteralPath $Downloads).Path; workspace=[IO.Path]::GetFullPath($Workspace);
-    extension=$ExtensionId; ffprobe=$probe}
+  $options = @('--downloads', (Resolve-Path -LiteralPath $Downloads).Path, '--extension', $ExtensionId, '--ffprobe', $probe)
+  if ($PSBoundParameters.ContainsKey('Workspace')) { $options += @('--workspace', $Workspace) }
+  & $Python -m yueying config install @options
+  if ($LASTEXITCODE) { throw 'Invalid bridge configuration. Existing settings were not overwritten.' }
   Write-BridgeJson $manifest @{name='com.yueying.bridge'; description='Yueying Edge bridge'; type='stdio';
     path=$exe; allowed_origins=@("chrome-extension://$ExtensionId/")}
   New-Item -Path $key -Force | Out-Null
@@ -72,9 +77,9 @@ if ($Action -eq 'Uninstall') {
     $registered = Get-Item -LiteralPath $key
     if ($registered.SubKeyCount -ne 0 -or $registered.ValueCount -gt 1) { throw 'Unexpected extra registry contents.' }
     Remove-Item -LiteralPath $key
-    foreach ($f in @($manifest, $config)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f } }
+    if (Test-Path -LiteralPath $manifest) { Remove-Item -LiteralPath $manifest }
   }
-  Write-Host 'Project registration removed if owned. Cache and unpacked extension retained. Remove the extension from Edge separately.'
+  Write-Host 'Project registration removed if owned. Configuration, cache and unpacked extension retained. Remove the extension from Edge separately.'
   return
 }
 $missing = @()
@@ -82,11 +87,11 @@ if ((Get-BridgeRegistration) -ne $manifest) { $missing += 'HKCU registration' }
 if (!(Test-Path -LiteralPath $manifest)) { $missing += 'host manifest' }
 if (!(Test-Path -LiteralPath $config)) { $missing += 'config.json' }
 else {
-  $c = Get-Content -Raw -LiteralPath $config | ConvertFrom-Json
-  if (!(Test-Path -LiteralPath $c.downloads -PathType Container)) { $missing += 'download directory' }
-  if (!(Test-Path -LiteralPath $c.ffprobe -PathType Leaf)) { $missing += 'ffprobe' }
+  $c = Get-Content -Raw -Encoding UTF8 -LiteralPath $config | ConvertFrom-Json
+  if (!$c.downloads -or !(Test-Path -LiteralPath $c.downloads -PathType Container)) { $missing += 'download directory' }
+  if (!$c.ffprobe -or !(Test-Path -LiteralPath $c.ffprobe -PathType Leaf)) { $missing += 'ffprobe' }
   if (Test-Path -LiteralPath $manifest) {
-    $m = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+    $m = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifest | ConvertFrom-Json
     if (!(Test-Path -LiteralPath $m.path) -or $m.type -ne 'stdio' -or $m.allowed_origins.Count -ne 1 -or
       $m.allowed_origins[0] -ne "chrome-extension://$($c.extension)/") { $missing += 'host executable / origin' }
   }
@@ -102,4 +107,9 @@ if ($LASTEXITCODE) { $missing += 'whisper-cli / GGML model' }
 & $Python -m yueying.mcp_server --browser --check
 if ($LASTEXITCODE) { $missing += 'Edge handshake' }
 if ($missing.Count) { throw ('Missing: ' + ($missing -join ', ')) }
+& $Python -m yueying config show
+if ($LASTEXITCODE) { throw 'Invalid preferences.' }
 Write-Host 'All checks passed.'
+if (!$c.setup_prompted -and !$c.setup_complete) {
+  Write-Host 'Agent: run yueying config offer and follow the installed Yueying skill for first-run preferences.'
+}
