@@ -3,6 +3,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 from typing import Annotated
@@ -16,7 +17,7 @@ from yueying.mcp_server import _jpeg, _FF, lifespan
 from . import media
 from .ipc import Link
 from .jobs import Manager, owned, remove_files
-from .policy import Config, Failure, require, number
+from .policy import Config, Failure, require, number, local_directory
 
 BAD = "INVALID_ARGUMENT"
 Time = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
@@ -163,6 +164,38 @@ def browser_tools(manager):
         """
         with manager.read(job_id) as (j, _):
             return pictures(manager, j, timestamps, range, max_frames, resolution)
+
+    if manager.cfg.allow_media_export is True:
+        @app.tool()
+        def export_media(job_id: JobID, directory: str, confirm: Annotated[bool, Field(strict=True)]) -> dict:
+            """Copy one unexpired original only on explicit user request. Existing local directory, no overwrite."""
+            require(confirm, BAD)
+            current = Config.load()
+            require(current.allow_media_export and current.workspace == manager.cfg.workspace
+                    and current.extension == manager.cfg.extension, "EXPORT_DISABLED")
+            with manager.read(job_id) as (j, _):
+                require(j.media_available(), "MEDIA_EXPIRED")
+                owned(manager.base / j.id)
+                media.safe(j.source, True)
+                try:
+                    folder = local_directory(directory)
+                    media.safe(folder)
+                    folder = folder.resolve()
+                    require(not folder.is_relative_to(current.workspace.resolve())
+                            and not folder.is_relative_to(current.downloads.resolve() / "agent-video-bridge"),
+                            "EXPORT_FAILED")
+                    dest = folder / f"yueying-{j.id}{j.source.suffix}"
+                    with j.source.open("rb") as src, dest.open("xb") as out:
+                        try:
+                            shutil.copyfileobj(src, out)
+                            out.flush()
+                        except OSError:
+                            out.close()
+                            dest.unlink(missing_ok=True)
+                            raise
+                except (Failure, OSError, ValueError):
+                    raise Failure("EXPORT_FAILED") from None
+                return dict(job_id=j.id, path=str(dest))
 
     return app
 

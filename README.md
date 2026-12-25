@@ -3,7 +3,8 @@
 
 文档导航：
 
-- [浏览器模式使用与部署手册](docs/browser-bridge.md)：安装、更新、自检、MCP 配置、五个浏览器模式工具、已实测站点与故障排查
+- [浏览器模式使用与部署手册](docs/browser-bridge.md)：安装、更新、自检、MCP 配置、默认工具与可选原片导出、已实测站点与故障排查
+- [Skill 首次配置与权限](docs/05-skill-preferences.md) 及 [Agent 安装指南](llms-install.md)
 - [浏览器模式开发与架构文档](docs/development.md)：模块职责、端到端数据流、边界约束、调试方法与回归清单
 - [03 真机适配与验收报告](docs/03-handoff.md)：日常 Edge 真机样本、耗时、根因与本地提交记录
 - [02 验收和交接](docs/02-handoff.md)
@@ -177,7 +178,7 @@ the downloaded Whisper weights live in the `/data` volume. In a client config th
 
 | Tool | When the agent uses it | What it returns | Limits |
 |---|---|---|---|
-| `watch_video(video, mode="full", language="auto", model="auto", frame_interval_seconds=None, cookies_from_browser=None, output_dir=None, refresh=False, wait_seconds=45, max_chars=12000)` | First call for any video: an absolute local path or a URL. `mode`: `full` (transcript + keyframes), `transcript`, `frames`. | `DONE` overview: title, source, duration, text source, folder, files, chapters, contact-sheet ranges, transcript in `[mm:ss]` paragraphs — or `RUNNING` with stage/percent/ETA, or `ERROR` with a plain-English hint. | Blocks up to `wait_seconds` (0–1500). Transcript truncated at `max_chars` with a `get_transcript` start time. Cached per video; `refresh=true` reprocesses. |
+| `watch_video(video, mode="lean", language="auto", model="auto", frame_interval_seconds=None, cookies_from_browser=None, output_dir=None, refresh=False, wait_seconds=45, max_chars=12000)` | First call for any video: an absolute local path or a URL. `mode`: `lean` (default, on-demand frames), `full` (transcript + keyframes), `transcript`, `frames`. | `DONE` overview: title, source, duration, text source, folder, files, chapters, contact-sheet ranges, transcript in `[mm:ss]` paragraphs — or `RUNNING` with stage/percent/ETA, or `ERROR` with a plain-English hint. | Blocks up to `wait_seconds` (0–1500). Transcript truncated at `max_chars` with a `get_transcript` start time. Cached per video; `refresh=true` reprocesses. |
 | `get_transcript(video, start="0", end=None, format="paragraphs", max_chars=8000)` | The overview was truncated, a specific time range, or exporting subtitles (`format="srt"`). | Header + `[mm:ss]` paragraphs / `[mm:ss-mm:ss]` segments / SRT blocks; `TRUNCATED — next_start="…"` when cut. | `max_chars` 1000–100000. Times: seconds, `mm:ss`, `h:mm:ss`. |
 | `search_transcript(video, query, context_seconds=15, limit=10)` | "When does he mention X?" | Hits with time, surrounding sentences, nearest keyframe number and contact-sheet number. | Space-separated terms, any matches, more terms rank higher; `limit` ≤ 50. |
 | `get_frames(video, kind="grids", start=1, count=2, max_width=1280)` | See what is on screen: contact sheets first (`grids`), single keyframes (`frames`) only for detail. | Absolute path + JPEG per image, in time order; `Next: get_frames(start=…)` when more remain. | ≤ 3 images per call (default 2, keep ≤ 2 in Claude Desktop); ~150 KB per sheet at 1280 px. |
@@ -272,7 +273,7 @@ Default output: `./yueying_out/<name>/` (parent folder when several inputs). CLI
 | `--install-skill` | install the agent skill into `~/.claude/skills/yueying` |
 | `mcp` | run the MCP server (`mcp --setup`, `mcp --check`, `mcp --version`) |
 
-The skill (`src/yueying/skill/SKILL.md`) tells a coding agent to prefer the MCP tools when present and otherwise run the CLI and read `report.md` plus the contact sheets. Tools that support the Agent Skills standard can copy `~/.claude/skills/yueying/SKILL.md` into their own skills folder.
+The skill (`src/yueying/skill/SKILL.md`) distinguishes the browser and ordinary MCP contracts and manages preferences via `yueying config`. The CLI defaults to a lean manifest. Use `--profile full` for reports and contact sheets. Tools that support the Agent Skills standard can copy `~/.claude/skills/yueying/SKILL.md` into their own skills folder.
 
 ## Compared with similar projects (September 2026)
 

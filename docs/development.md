@@ -26,11 +26,12 @@ src/yueying/
   bridge/
     __init__.py          标记可选的 Edge 桥接包，独立模式不导入浏览器相关模块
     policy.py            Config 读取与校验、错误码表 MESSAGES、page() 地址规范化
+    preferences.py       yueying config，本地设置、首次提示和重装合并
     ipc.py               Windows 命名管道：当前用户 DACL、长度前缀 JSON、Link 收发与按任务分发
     native_host.py       yueying-host：Edge stdio 与命名管道之间的转发，只放行固定消息类型
     jobs.py              Manager：队列、状态机、去重与缓存、接管、索引、取消、清理、DIAG 落盘
     media.py             文件安全检查、take() 接管、Chunks 分块接收、ffprobe / FFmpeg 校验与无损封装
-    tools.py             五个浏览器模式 MCP 工具、参数校验、错误包装、serve()
+    tools.py             五个默认工具及可选导出、参数校验、错误包装、serve()
 src/yueying/bridge 之外的原有模块保持上游结构。
 
 extension/                 MV3 胶水扩展「阅影 · 视频研究助手（实验）」
@@ -63,7 +64,7 @@ docs/
 ```mermaid
 flowchart LR
   A[MCP 客户端] -- stdio --> B[mcp_server --browser]
-  B --> C[bridge.tools 五个工具]
+  B --> C[bridge.tools 默认五个工具]
   C --> D[jobs.Manager 队列与状态机]
   D -- 命名管道 当前用户 DACL --> E[yueying-host native_host]
   E -- Native Messaging stdio --> F[extension/worker.mjs]
@@ -190,11 +191,17 @@ flowchart LR
 
 #### 原片和结果分开计时
 
-- `Config.media_ttl` 默认 1800 秒，与获取阶段的超时相互独立。`_worker()` 完成索引后启动计时，`store_frame()` 仅在新帧写入成功时续期。`_touch()` 只更新结果的访问时间，`ttl` 默认 604800 秒。
+- `Config.media_ttl` 默认 1800 秒，与获取阶段的超时相互独立。`_worker()` 完成索引后启动计时，`store_frame()` 仅在新帧写入成功时续期。`_touch()` 只更新结果的访问时间，`ttl` 默认 2592000 秒。升级保留显式旧值。
 - `ready.json` 通过同目录的 `ready.tmp` 原子替换，保存 `media_expires_at`、`frames` 和 `page_id`。旧任务缺少截止时间时使用 manifest 修改时间加媒体 TTL。恢复时校验 UUID、目录标记、文件名、索引中的 source 以及现存文件的安全性。原片缺失不阻止恢复。
 - 帧文件名由请求宽度和请求秒数的双精度编码生成。帧表记录请求时间、实际时间和宽度，不接受外部路径。每个任务的 `frame_lock` 保护查找与生成，`readers` 保护整个读取过程。FFmpeg 沿用 `_FF` 并发限制，解码期间不持有 Manager 全局锁。
 - `sweep()` 先删除已过期的受管原片并重算大小，再按结果 TTL 和容量回收整个任务。JPEG 及元数据增量计入容量。写入失败回滚新图片，重启时移除未登记的桥接帧、临时音频和未完成的临时文件。
 - 默认优先复用有原片的结果，再复用仅有索引的结果。显式 `refresh_media=true` 跳过缺失原片的结果并复用进行中的任务，否则创建新任务。短链与演示页保留规范化页面地址的 SHA-256 摘要用于匹配，落地 key 的核对逻辑不变。
+
+#### 对话偏好和可选导出
+
+`cli.main()` 将 `config` 命令交给 `bridge.preferences`。安装、重装和偏好修改复用 Config 校验，使用同目录临时文件原子替换。普通模式可先保存偏好，启动 Edge 桥接仍要求安装字段。Skill 读取策略并负责询问，宿主决定原生视频能力。权限边界和模拟对话见 [05 首次配置与权限](05-skill-preferences.md)。
+
+`browser_tools()` 按启动配置注册可选的 `export_media`。每次调用重新核对配置、明确确认、任务归属与原片期限，使用现有 `read()` 保护复制过程。导出目标必须是工作区外的已有本地目录，独占创建文件。导出不更新原片截止时间。
 
 ### 4.7 文件接管与路径安全
 

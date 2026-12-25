@@ -41,11 +41,8 @@ def find_sidecar_subs(video: str) -> list:
 
 def find_exe() -> str:
     """找到 yueying 命令的绝对路径，写进技能文件，免得 Claude 的 shell 里 PATH 不一样找不到。"""
-    exe = shutil.which("yueying")
-    if exe:
-        return os.path.abspath(exe)
     cand = os.path.join(os.path.dirname(sys.executable), "yueying.exe" if os.name == "nt" else "yueying")
-    return cand if os.path.exists(cand) else "yueying"
+    return cand if os.path.exists(cand) else (shutil.which("yueying") or "yueying")
 
 
 def install_skill() -> int:
@@ -54,7 +51,7 @@ def install_skill() -> int:
     text = resources.files("yueying").joinpath("skill/SKILL.md").read_text(encoding="utf-8")
     exe = find_exe()
     if exe != "yueying":
-        text = text.replace('   yueying "<', f'   "{exe}" "<')
+        text = text.replace("入口为 `yueying`", f"入口为 `{exe}`", 1)
     dst_dir = os.path.join(os.path.expanduser("~"), ".claude", "skills", "yueying")
     os.makedirs(dst_dir, exist_ok=True)
     dst = os.path.join(dst_dir, "SKILL.md")
@@ -230,6 +227,9 @@ def write_index(base: str, results: list) -> str:
 
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ["config"]:
+        from .bridge.preferences import main as config_main
+        return config_main(args[1:])
     if args[:1] == ["mcp"]:
         # `yueying mcp [--setup|--check|--version]` -> MCP server (stdio). Imported lazily: the server must
         # not pull in the pipeline, and the pipeline must not pull in the server.
@@ -248,7 +248,7 @@ def main(argv=None) -> int:
             pass
 
     ap = argparse.ArgumentParser(prog="yueying", description="阅影：把视频变成 AI 能读的文字稿和关键帧",
-                                 epilog="MCP 服务器：yueying mcp [--setup | --check]（给 Claude Desktop / Cursor / Claude Code 等用）")
+                                 epilog="偏好设置用 yueying config --help。MCP 服务器：yueying mcp [--setup | --check]（给 Claude Desktop / Cursor / Claude Code 等用）")
     ap.add_argument("input", nargs="*", help="本地视频文件，或 B站 / YouTube / 抖音等视频链接，可以给多个")
     ap.add_argument("--install-skill", action="store_true", help="把 Claude Code 技能装到 ~/.claude/skills/yueying，装一次即可")
     ap.add_argument("--out", help="输出目录（默认 ./yueying_out/<视频名>；多个视频时是它们的父目录）")

@@ -1480,7 +1480,7 @@ def main(argv=None) -> int:
                          "ignore cookies and reject URLs")
     ap.add_argument("--model", default=os.environ.get("YUEYING_MODEL") or "auto", choices=list(models.MODEL_NAMES),
                     help="model to prepare with --setup (default auto)")
-    ap.add_argument("--browser", action="store_true", help="Edge bridge, five job-based tools only")
+    ap.add_argument("--browser", action="store_true", help="Edge bridge, five job tools plus optional media export")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
     if a.browser:
         if a.local_only or a.setup:
