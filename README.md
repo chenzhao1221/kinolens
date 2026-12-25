@@ -164,24 +164,14 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 
 ## DeepSeek Harness (DSH) Plugin
 
-### Install, Update & Uninstall
+Windows · DSH 0.2.2-rc.3 · web profile · Tools & Capabilities · MIT
 
-```bash
-# 1. Install the DSH plugin bundle (from GitHub source)
-dsh plugin --profile web add github:chenzhao1221/kinolens
+From a trusted local package (build with `npm pack` at the repository root), run in PowerShell with the CLI on PATH:
 
-# Or after npm publication:
-# dsh plugin --profile web add kinolens-dsh
-
-# Update
-dsh plugin --profile web update kinolens-dsh
-
-# Uninstall
+```powershell
+dsh plugin --profile web add "$PWD\kinolens-dsh-0.2.1.tgz" --offline
+# Update by adding the new archive using its absolute path.
 dsh plugin --profile web remove kinolens-dsh
 ```
 
-> Replace `--profile web` with `--profile desktop` or `--profile headless` as needed. The DSH plugin mounts the lightweight MCP launcher and Agent Skill only; it reuses your existing KinoLens Python installation, Whisper models, and user preferences without bundling heavy binaries or credentials. See [docs/09-dsh-integration.md](docs/09-dsh-integration.md) for the 5-stage setup separation (DSH plugin -> core Python app -> optional Windows browser extension -> initial model prep -> user preference authorization).
-
-- **Category**: `Tools & Capabilities` (`tools`)
-
-This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+Restart web and ask the KinoLens skill to check local and browser support. The plugin runs a local Python MCP process. With an empty output directory, `mcp__kinolens__list_videos` reports no processed videos. The optional Edge/Chrome bridge requires separate setup. Returned text and images can reach your DSH model provider. See [setup, permissions and verification](docs/09-dsh-integration.md).

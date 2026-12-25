@@ -9,8 +9,10 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
+import { checkBrowserBridgeReady, resolveRuntime, cwd } from './launcher.mjs'
+
 export const name = 'kinolens-dsh'
-export const inject = ['skills']
+export const inject = ['skills', 'mcpManager']
 
 const PROVIDER_NAME = 'kinolens-dsh'
 const BUNDLED_SKILL_RANK = 600
@@ -40,7 +42,7 @@ const CANDIDATE = {
   locator: CANONICAL_SKILL_URL,
 }
 
-const provider = {
+const makeProvider = status => ({
   name: PROVIDER_NAME,
   list: () => Promise.resolve([CANDIDATE]),
   async get(_candidate) {
@@ -55,19 +57,28 @@ const provider = {
       provider: CANDIDATE.provider,
       source: CANDIDATE.source,
       resourceBase: RESOURCE_BASE,
-      content: `${base.trimEnd()}\n\n${addendum.trimStart()}`,
+      content: `${status}\n\n${base.replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trimEnd()}\n\n${addendum.trimStart()}`,
     }
   },
-}
+})
 
-/**
- * Register the KinoLens skill provider on `ctx.skills`.
- * @param {any} ctx
- */
-export function apply(ctx) {
-  if (!ctx?.skills?.registerProvider) {
-    ctx?.logger?.warn?.('kinolens-dsh: ctx.skills is unavailable; skill not registered')
-    return
+export async function apply(ctx) {
+  const runtime = await resolveRuntime()
+  const bridge = checkBrowserBridgeReady()
+  const status = [
+    '## DSH 启动检查',
+    runtime.ok ? '本地核心检查通过 (' + runtime.source + ')，调用前确认工具已连接。' : runtime.message,
+    '浏览器模式独立检查：' + bridge.message + '。核心缺失时两种模式均不可用。',
+  ].join('\n\n')
+  ctx.skills.registerProvider(() => makeProvider(status))
+  if (!runtime.ok) return
+
+  const entry = {
+    transport: 'stdio', command: runtime.command, args: runtime.args, cwd,
+    env: { PYTHONUTF8: '1' }, toolCallTimeoutMs: 600000,
   }
-  ctx.skills.registerProvider(() => provider)
+  ctx.mcpManager.register('kinolens', entry)
+  if (bridge.ready) {
+    ctx.mcpManager.register('kinolens-browser', { ...entry, args: [...runtime.args, '--browser'] })
+  }
 }

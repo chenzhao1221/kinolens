@@ -1,223 +1,87 @@
-/**
- * Cross-platform KinoLens MCP launcher for DeepSeek Harness (DSH).
- *
- * Reuses an already-installed KinoLens Python environment without copying
- * models, FFmpeg, browser caches, or user preferences into the DSH plugin.
- *
- * Resolution order:
- *   1. KINOLENS_MCP_BIN (explicit kinolens-mcp executable)
- *   2. KINOLENS_PYTHON (explicit Python interpreter -> -m kinolens mcp)
- *   3. kinolens-mcp on PATH
- *   4. Well-known install locations (venv / user scripts)
- *   5. python / python3 on PATH where `import kinolens` succeeds
- */
-import { existsSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
+import { basename, delimiter, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 
-const IS_WIN = process.platform === 'win32'
+export const cwd = fileURLToPath(new URL('.', import.meta.url))
+const run = promisify(execFile)
+const isFile = path => isAbsolute(path) && statSync(path, { throwIfNoEntry: false })?.isFile()
 
-function whichCommand(cmd, env) {
-  const probe = IS_WIN ? 'where.exe' : 'which'
-  const res = spawnSync(probe, [cmd], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-  if (res.status !== 0 || !res.stdout) return null
-  const first = res.stdout.split(/\r?\n/).map(s => s.trim()).find(Boolean)
-  return first && existsSync(first) ? first : null
-}
-
-function pythonHasKinolens(pyCmd, env) {
-  const res = spawnSync(pyCmd, ['-c', 'import kinolens'], {
-    env,
-    encoding: 'utf8',
-    stdio: ['ignore', 'ignore', 'ignore'],
-    timeout: 8000,
-  })
-  return res.status === 0
-}
-
-export function getWellKnownMcpCandidates(env = process.env, platform = process.platform) {
+// Only search absolute PATH directories, never the active DSH project.
+function* candidates(env, platform) {
+  if (env.KINOLENS_MCP_BIN) {
+    yield [env.KINOLENS_MCP_BIN, [], 'KINOLENS_MCP_BIN']
+    return
+  }
+  const args = ['-m', 'kinolens', 'mcp']
+  if (env.KINOLENS_PYTHON) {
+    yield [env.KINOLENS_PYTHON, args, 'KINOLENS_PYTHON']
+    return
+  }
+  const win = platform === 'win32'
   const home = env.USERPROFILE || env.HOME || homedir()
-  if (platform === 'win32') {
-    const localApp = env.LOCALAPPDATA || join(home, 'AppData', 'Local')
-    const roaming = env.APPDATA || join(home, 'AppData', 'Roaming')
-    return [
-      join(localApp, 'kinolens', 'venv', 'Scripts', 'kinolens-mcp.exe'),
-      join(home, '.local', 'bin', 'kinolens-mcp.exe'),
-      join(roaming, 'Python', 'Scripts', 'kinolens-mcp.exe'),
-      'H:\\WorkBuddyData\\kinolens\\.venv\\Scripts\\kinolens-mcp.exe',
-    ]
+  const dirs = (env.PATH || '').split(delimiter).filter(isAbsolute)
+  const bin = win ? 'kinolens-mcp.exe' : 'kinolens-mcp'
+  for (const dir of dirs) yield [join(dir, bin), [], 'PATH']
+  if (win) yield [join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'kinolens', 'venv', 'Scripts', bin), [], 'install.cmd']
+  yield [join(home, '.local', 'bin', bin), [], 'user']
+  for (const dir of dirs) {
+    if (win && /[\\/]WindowsApps[\\/]?$/i.test(dir)) continue
+    for (const py of win ? ['python.exe'] : ['python3', 'python']) {
+      yield [join(dir, py), args, 'python-PATH']
+    }
   }
-  return [
-    join(home, '.local', 'bin', 'kinolens-mcp'),
-    join(home, '.local', 'share', 'kinolens', 'venv', 'bin', 'kinolens-mcp'),
-    '/usr/local/bin/kinolens-mcp',
-    '/opt/homebrew/bin/kinolens-mcp',
-  ]
 }
 
-export function resolveRuntime(env = process.env, platform = process.platform, opts = {}) {
-  const { skipPathProbe = false } = opts
-
-  const explicitBin = env.KINOLENS_MCP_BIN?.trim()
-  if (explicitBin) {
-    if (existsSync(explicitBin)) {
-      return { ok: true, kind: 'bin', command: explicitBin, baseArgs: [], source: 'KINOLENS_MCP_BIN' }
-    }
-    return {
-      ok: false,
-      code: 'EXPLICIT_BIN_NOT_FOUND',
-      message: `KINOLENS_MCP_BIN points to a missing file: ${explicitBin}`,
-    }
-  }
-
-  const explicitPy = env.KINOLENS_PYTHON?.trim()
-  if (explicitPy) {
-    if (existsSync(explicitPy)) {
-      return { ok: true, kind: 'python', command: explicitPy, baseArgs: ['-m', 'kinolens', 'mcp'], source: 'KINOLENS_PYTHON' }
-    }
-    return {
-      ok: false,
-      code: 'EXPLICIT_PYTHON_NOT_FOUND',
-      message: `KINOLENS_PYTHON points to a missing interpreter: ${explicitPy}`,
-    }
-  }
-
-  if (!skipPathProbe) {
-    const onPath = whichCommand('kinolens-mcp', env)
-    if (onPath) {
-      return { ok: true, kind: 'bin', command: onPath, baseArgs: [], source: 'PATH' }
-    }
-  }
-
-  for (const candidate of getWellKnownMcpCandidates(env, platform)) {
-    if (existsSync(candidate)) {
-      return { ok: true, kind: 'bin', command: candidate, baseArgs: [], source: 'well-known' }
-    }
-  }
-
-  if (!skipPathProbe) {
-    for (const py of platform === 'win32' ? ['python', 'py'] : ['python3', 'python']) {
-      const found = whichCommand(py, env)
-      if (found && pythonHasKinolens(found, env)) {
-        return { ok: true, kind: 'python', command: found, baseArgs: ['-m', 'kinolens', 'mcp'], source: 'python-PATH' }
+export async function resolveRuntime(env = process.env, platform = process.platform) {
+  let failure
+  const seen = new Set()
+  for (const [command, args, source] of candidates(env, platform)) {
+    if (seen.has(command)) continue
+    seen.add(command)
+    try {
+      if (!isFile(command)) {
+        if (source.startsWith('KINOLENS_')) return { ok: false, message: source + ' 需要有效的绝对文件路径' }
+        continue
       }
+      const { stderr } = await run(command, [...args, '--check'], {
+        env, cwd, windowsHide: true, timeout: 12000, maxBuffer: 65536,
+      })
+      if (stderr.includes('ffmpeg NOT FOUND')) {
+        failure = source + ' 未找到 FFmpeg，请检查 imageio-ffmpeg 或本机 FFmpeg'
+      } else if (/kinolens-mcp .* ok /.test(stderr)) {
+        return { ok: true, command, args, source }
+      }
+    } catch {
+      // Never include arbitrary stderr, credentials or user paths in skill text.
     }
+    failure ??= source + ' 的 mcp --check 未通过，请检查 Python 环境和核心依赖'
   }
-
-  return {
-    ok: false,
-    code: 'CORE_NOT_INSTALLED',
-    message:
-      'KinoLens core Python package is not installed or not on PATH. ' +
-      'Install core once (Windows: run install.cmd; macOS/Linux: pip install git+https://github.com/chenzhao1221/kinolens.git) ' +
-      'or set KINOLENS_MCP_BIN / KINOLENS_PYTHON to reuse an existing installation.',
-  }
+  return { ok: false, message: failure || '未找到核心，请安装 KinoLens 或设置 KINOLENS_MCP_BIN / KINOLENS_PYTHON' }
 }
 
 export function checkBrowserBridgeReady(env = process.env, platform = process.platform) {
-  if (platform !== 'win32') {
-    return {
-      ready: false,
-      code: 'BROWSER_BRIDGE_WINDOWS_ONLY',
-      message:
-        'KinoLens browser bridge (--browser) requires Windows with Edge or Chrome. ' +
-        'Local video analysis and standard URL MCP remain fully available.',
+  if (platform !== 'win32') return { ready: false, message: '浏览器桥接仅支持 Windows Edge / Chrome' }
+  const browser = (env.KINOLENS_BRIDGE_BROWSER ?? 'Edge').trim().toLowerCase()
+  if (!['edge', 'chrome'].includes(browser)) return { ready: false, message: 'KINOLENS_BRIDGE_BROWSER 必须为 Edge 或 Chrome' }
+  const root = join(env.USERPROFILE || homedir(), '.kinolens-bridge', browser === 'chrome' ? 'chrome' : '')
+  const config = join(root, 'config.json')
+  const manifest = join(root, 'com.kinolens.bridge.json')
+  const missing = [config, manifest].filter(path => !existsSync(path))
+  const repair = '。请检查 kinolens-bridge Prepare、扩展加载及 Install，停止浏览器 MCP 后执行 kinolens-bridge Check'
+  if (missing.length) return { ready: false, message: browser + ' 缺少 ' + missing.map(p => basename(p)).join('、') + repair }
+  try {
+    const read = path => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
+    const { extension, downloads } = read(config)
+    const host = read(manifest)
+    if (/^[a-p]{32}$/.test(extension) && isAbsolute(downloads) && isFile(host.path) &&
+        Array.isArray(host.allowed_origins) && host.allowed_origins.includes('chrome-extension://' + extension + '/')) {
+      return { ready: true, message: browser + ' 桥接文件已配置，尚未验证在线状态' }
     }
+  } catch {
+    // A damaged bridge should not disable the local server.
   }
-  const home = env.USERPROFILE || env.HOME || homedir()
-  const bridgeHome = env.KINOLENS_BRIDGE_HOME?.trim() || join(home, '.kinolens-bridge')
-  const manifestCandidates = [
-    join(bridgeHome, 'com.kinolens.bridge.edge.json'),
-    join(bridgeHome, 'com.kinolens.bridge.chrome.json'),
-    join(bridgeHome, 'native-host.json'),
-    join(bridgeHome, 'extension', 'manifest.json'),
-  ]
-  const found = manifestCandidates.find(p => existsSync(p))
-  if (!found && !existsSync(bridgeHome)) {
-    return {
-      ready: false,
-      code: 'BROWSER_BRIDGE_NOT_CONFIGURED',
-      message:
-        'KinoLens browser bridge is not installed yet (missing ~/.kinolens-bridge). ' +
-        'Run `kinolens-bridge Prepare`, load the unpacked extension in Edge/Chrome, then run `kinolens-bridge Install` and `kinolens-bridge Check`. ' +
-        'Local video analysis (kinolens MCP) is unaffected.',
-    }
-  }
-  return { ready: true, bridgeHome, detectedFile: found || bridgeHome }
-}
-
-export function parseArgs(argv) {
-  let mode = 'local'
-  let probe = false
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--mode' && argv[i + 1]) {
-      mode = argv[++i]
-    } else if (argv[i] === '--probe') {
-      probe = true
-    }
-  }
-  return { mode, probe }
-}
-
-export function runLauncher(argv = process.argv.slice(2), env = process.env, platform = process.platform) {
-  const { mode, probe } = parseArgs(argv)
-  const runtime = resolveRuntime(env, platform)
-
-  if (mode === 'browser') {
-    const bridge = checkBrowserBridgeReady(env, platform)
-    if (!bridge.ready) {
-      if (probe) {
-        process.stdout.write(JSON.stringify({ mode, runtime, bridge }, null, 2) + '\n')
-        return 0
-      }
-      process.stderr.write(`[kinolens-dsh] ${bridge.message}\n`)
-      return 1
-    }
-    if (!runtime.ok) {
-      if (probe) {
-        process.stdout.write(JSON.stringify({ mode, runtime, bridge }, null, 2) + '\n')
-        return 0
-      }
-      process.stderr.write(`[kinolens-dsh] ${runtime.message}\n`)
-      return 1
-    }
-    if (probe) {
-      process.stdout.write(JSON.stringify({ mode, runtime, bridge, ready: true }, null, 2) + '\n')
-      return 0
-    }
-    const child = spawn(runtime.command, [...runtime.baseArgs, '--browser'], {
-      env: { PYTHONUTF8: '1', ...env },
-      stdio: 'inherit',
-    })
-    child.on('exit', (code) => process.exit(code ?? 0))
-    return null
-  }
-
-  // Default: local / standard MCP mode
-  if (!runtime.ok) {
-    if (probe) {
-      process.stdout.write(JSON.stringify({ mode, runtime, ready: false }, null, 2) + '\n')
-      return 0
-    }
-    process.stderr.write(`[kinolens-dsh] ${runtime.message}\n`)
-    return 1
-  }
-
-  if (probe) {
-    process.stdout.write(JSON.stringify({ mode, runtime, ready: true }, null, 2) + '\n')
-    return 0
-  }
-
-  const child = spawn(runtime.command, runtime.baseArgs, {
-    env: { PYTHONUTF8: '1', KINOLENS_DEVICE: 'auto', ...env },
-    stdio: 'inherit',
-  })
-  child.on('exit', (code) => process.exit(code ?? 0))
-  return null
-}
-
-if (process.env.KINOLENS_DSH_NO_AUTOSTART !== '1') {
-  const code = runLauncher()
-  if (typeof code === 'number') process.exit(code)
+  return { ready: false, message: browser + ' 扩展配置、下载目录设置或本机宿主无效' + repair }
 }

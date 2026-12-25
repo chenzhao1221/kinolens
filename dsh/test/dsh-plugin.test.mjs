@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { name, inject, apply } from '../index.js'
 
-process.env.KINOLENS_DSH_NO_AUTOSTART = '1'
-const { resolveRuntime, checkBrowserBridgeReady } = await import('../launcher.mjs')
+
+import { resolveRuntime, checkBrowserBridgeReady } from '../launcher.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
@@ -25,67 +25,75 @@ test('root package.json and dsh/cordis.patch.yml follow DSH bundle spec and excl
   }
 
   const patch = readFileSync(join(ROOT, 'dsh', 'cordis.patch.yml'), 'utf8')
-  assert.ok(patch.includes('@deepseek-ai/dsh-mcp-client'))
-  assert.ok(patch.includes('serverName: kinolens'))
-  assert.ok(patch.includes('serverName: kinolens-browser'))
-  assert.ok(patch.includes('failOnStartupError: false'))
-  assert.ok(patch.includes("name: 'kinolens-dsh'"))
+  assert.match(patch, /name: kinolens-dsh/)
+  assert.doesNotMatch(patch, /mcp-client|process.execPath/)
+  assert.equal(pkg.engines.dsh, '0.2.2-rc.3')
+  assert.deepEqual(pkg.files.slice().sort(), [
+    'LICENSE', 'NOTICE', 'README.md', 'dsh/cordis.patch.yml', 'dsh/index.js',
+    'dsh/launcher.mjs', 'dsh/manifest.json', 'dsh/skill-dsh-addendum.md', 'src/kinolens/skill/SKILL.md',
+  ])
 })
 
-test('apply(ctx) registers canonical SKILL.md + DSH install addendum', async () => {
-  assert.equal(name, 'kinolens-dsh')
-  assert.deepEqual(inject, ['skills'])
-  let factory = null
-  apply({ skills: { registerProvider: (fn) => { factory = fn } } })
-  assert.equal(typeof factory, 'function')
-  const provider = factory()
-  const items = await provider.list()
-  assert.equal(items.length, 1)
-  assert.equal(items[0].name, 'kinolens')
-  const loaded = await provider.get(items[0])
-  assert.match(loaded.content, /kinolens config offer/)
-  assert.match(loaded.content, /DeepSeek Harness \(DSH\)/)
-  assert.match(loaded.content, /绝不自动开启原片导出/)
-})
-
-test('resolveRuntime respects explicit env overrides and reports missing core cleanly', () => {
+function sandbox(t) {
   const dir = mkdtempSync(join(tmpdir(), 'kinolens-dsh-test-'))
-  try {
-    const fakeBin = join(dir, 'kinolens-mcp.exe')
-    writeFileSync(fakeBin, 'stub')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
 
-    const r1 = resolveRuntime({ KINOLENS_MCP_BIN: fakeBin }, 'win32', { skipPathProbe: true })
-    assert.equal(r1.ok, true)
-    assert.equal(r1.source, 'KINOLENS_MCP_BIN')
-    assert.equal(r1.command, fakeBin)
-
-    const rMissing = resolveRuntime({ KINOLENS_MCP_BIN: join(dir, 'nope.exe') }, 'win32', { skipPathProbe: true })
-    assert.equal(rMissing.ok, false)
-    assert.equal(rMissing.code, 'EXPLICIT_BIN_NOT_FOUND')
-
-    const rNoCore = resolveRuntime({ HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir }, 'linux', { skipPathProbe: true })
-    assert.equal(rNoCore.ok, false)
-    assert.equal(rNoCore.code, 'CORE_NOT_INSTALLED')
-    assert.match(rNoCore.message, /pip install/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+test('missing explicit runtime keeps the skill available without registering a dead service', async t => {
+  assert.equal(name, 'kinolens-dsh')
+  assert.deepEqual(inject, ['skills', 'mcpManager'])
+  const dir = sandbox(t)
+  const old = process.env
+  process.env = { USERPROFILE: dir, KINOLENS_MCP_BIN: join(dir, 'missing.exe') }
+  t.after(() => { process.env = old })
+  let provider
+  await apply({
+    skills: { registerProvider(create) { provider = create() } },
+    mcpManager: { register: () => assert.fail('unexpected registration') },
+  })
+  const items = await provider.list()
+  assert.deepEqual(items.map(item => item.name), ['kinolens'])
+  const { content } = await provider.get(items[0])
+  assert.match(content, /KINOLENS_MCP_BIN 需要有效/)
+  assert.match(content, /配置与首次完成回复/)
+  assert.match(content, /kinolens config offer/)
+  assert.match(content, /绝不自动开启原片导出/)
+  assert.doesNotMatch(content, /\n---\r?\nname: kinolens/)
 })
 
-test('missing browser bridge reports clear diagnostic without breaking local mode', () => {
-  const nonWin = checkBrowserBridgeReady({}, 'linux')
-  assert.equal(nonWin.ready, false)
-  assert.equal(nonWin.code, 'BROWSER_BRIDGE_WINDOWS_ONLY')
-  assert.match(nonWin.message, /Local video analysis/)
+test('explicit override never silently falls back to a different runtime', async t => {
+  const dir = sandbox(t)
+  const env = { HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir }
+  assert.match((await resolveRuntime(env, 'win32')).message, /未找到核心/)
+  env.KINOLENS_PYTHON = 'relative-python'
+  assert.match((await resolveRuntime(env)).message, /KINOLENS_PYTHON 需要有效/)
+  env.KINOLENS_MCP_BIN = dir
+  assert.match((await resolveRuntime(env)).message, /KINOLENS_MCP_BIN 需要有效/)
+})
 
-  const dir = mkdtempSync(join(tmpdir(), 'kinolens-dsh-nobridge-'))
-  try {
-    const missing = checkBrowserBridgeReady({ KINOLENS_BRIDGE_HOME: join(dir, 'missing-bridge') }, 'win32')
-    assert.equal(missing.ready, false)
-    assert.equal(missing.code, 'BROWSER_BRIDGE_NOT_CONFIGURED')
-    assert.match(missing.message, /kinolens-bridge Prepare/)
-    assert.match(missing.message, /unaffected/)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+test('preferences alone, broken JSON and mismatched origins cannot enable browser tools', t => {
+  const dir = sandbox(t)
+  const env = { USERPROFILE: dir, KINOLENS_BRIDGE_BROWSER: 'Chrome' }
+  const root = join(dir, '.kinolens-bridge', 'chrome')
+  mkdirSync(root, { recursive: true })
+  const probe = () => checkBrowserBridgeReady(env, 'win32')
+  const config = join(root, 'config.json')
+  const manifest = join(root, 'com.kinolens.bridge.json')
+  const extension = 'a'.repeat(32)
+  writeFileSync(config, '{"allow_media_export":false}')
+  assert.match(probe().message, /com.kinolens.bridge.json/)
+  writeFileSync(manifest, '{')
+  assert.equal(probe().ready, false)
+  writeFileSync(config, JSON.stringify({ extension, downloads: dir }))
+  const host = { path: process.execPath, allowed_origins: [] }
+  writeFileSync(manifest, JSON.stringify(host))
+  assert.equal(probe().ready, false)
+  host.allowed_origins.push('chrome-extension://' + extension + '/')
+  writeFileSync(manifest, '\uFEFF' + JSON.stringify(host))
+  assert.equal(probe().ready, true)
+  assert.match(probe().message, /尚未验证在线/)
+  env.KINOLENS_BRIDGE_BROWSER = 'Edge'
+  assert.equal(probe().ready, false)
+  assert.equal(checkBrowserBridgeReady(env, 'linux').ready, false)
 })
