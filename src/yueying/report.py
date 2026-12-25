@@ -245,6 +245,9 @@ def write_all(out_dir: str, meta: dict, segs: list, frames: list, grids: list, t
         "title": meta.get("title"), "source": meta.get("url") or meta.get("source"),
         "duration": meta.get("duration"), "width": meta.get("width"), "height": meta.get("height"),
         "text_source": text_source,
+        # Keep the historical --json order without advertising absent lean exports.
+        **({"report": report, "transcript_srt": srt_path, "transcript_txt": txt_path}
+           if profile == "full" else {}),
         "grids": [g["file"] for g in grids],
         "frames": [{"index": f["index"], "time": f["time"], "file": f["file"]} for f in frames],
         "segments": segs, "chapters": meta.get("chapters") or [],
@@ -259,10 +262,6 @@ def write_all(out_dir: str, meta: dict, segs: list, frames: list, grids: list, t
     }
     if "has_audio" in meta:
         manifest["has_audio"] = bool(meta["has_audio"])
-    if profile == "full":
-        manifest["report"] = report
-        manifest["transcript_srt"] = srt_path
-        manifest["transcript_txt"] = txt_path
     if notes:
         manifest["notes"] = [str(n) for n in notes]
     _write_manifest_atomic(out_dir, manifest)

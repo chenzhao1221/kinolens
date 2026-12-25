@@ -539,7 +539,7 @@ def classify_error(lines, rc: int | None = None, kill_reason: str | None = None,
                     'cookies_from_browser="edge" or "chrome" (on Windows close Chrome first — it locks its cookie database).')
         elif cls == 3:
             head = (f"ERROR: could not fetch this URL: {match_line}. Check the link, or update yt-dlp "
-                    f"(pip install -U yt-dlp / uv cache clean yueying).")
+                    f"(python -m pip install -U yt-dlp).")
         elif cls == 4:
             head = ('ERROR: could not download the Whisper speech model. Run "yueying mcp --setup" once with '
                     'network access, or set HF_ENDPOINT=https://hf-mirror.com in the server env, or pass model="small".')
@@ -1339,25 +1339,9 @@ def _check_line() -> str:
     return f"yueying-mcp {__version__} ok (python {pyver}, ffmpeg {_ffmpeg_path()})"
 
 
-def _ephemeral_env() -> bool:
-    """Is this interpreter a throw-away `uvx` / `uv tool run` environment (uv cache), not an install?"""
-    parts = [p.lower().rstrip("\\/") for p in Path(sys.executable).resolve().parts]
-    return any(p.startswith("archive-v") for p in parts) or ("uv" in parts and "cache" in parts) \
-        or bool(os.environ.get("UV_INTERNAL__PARENT_INTERPRETER"))
-
-
 def _launch_command() -> list[str]:
-    """How a host should start the server: the absolute path of the yueying-mcp executable that belongs to
-    the interpreter running --setup (what the docs promise); the absolute path of `uvx` + `yueying mcp` only
-    when --setup itself was run through uvx (that interpreter lives in uv's cache and can vanish)."""
-    exe_dir = Path(sys.executable).parent
-    cand = exe_dir / ("yueying-mcp.exe" if _WIN else "yueying-mcp")
-    if cand.is_file() and not _ephemeral_env():
-        return [str(cand)]
-    uvx = shutil.which("uvx")
-    if uvx:
-        # absolute path: hosts such as Claude Desktop often start without the user's PATH ("spawn uvx ENOENT")
-        return [os.path.abspath(uvx), "yueying", "mcp"]
+    """Always launch this installation. A package-name lookup may select upstream."""
+    cand = Path(sys.executable).parent / ("yueying-mcp.exe" if _WIN else "yueying-mcp")
     if cand.is_file():
         return [str(cand)]
     return [sys.executable, "-m", "yueying", "mcp"]
@@ -1417,7 +1401,7 @@ def _setup(model: str) -> int:
             _out(f"  model {info.get('model')} ready on {info.get('device')} ({info.get('compute_type')})"
                  + (f"; cache {info.get('cache_dir')}" if info.get("cache_dir") else ""))
         else:
-            _out(f"  model download/load FAILED (exit {rc}). Check the network, or set HF_ENDPOINT=https://hf-mirror.com")
+            _out(f"  model download/load FAILED (exit {rc}). Check the error above, device and network settings.")
     except Exception as e:
         _out(f"  model download/load FAILED ({e})")
     finally:
@@ -1480,11 +1464,21 @@ def main(argv=None) -> int:
                          "ignore cookies and reject URLs")
     ap.add_argument("--model", default=os.environ.get("YUEYING_MODEL") or "auto", choices=list(models.MODEL_NAMES),
                     help="model to prepare with --setup (default auto)")
-    ap.add_argument("--browser", action="store_true", help="Edge bridge, five job tools plus optional media export")
+    ap.add_argument("--browser", action="store_true", help="Windows Edge/Chrome bridge, five job tools plus optional media export")
     a = ap.parse_args(list(sys.argv[1:] if argv is None else argv))
     if a.browser:
         if a.local_only or a.setup:
             ap.error("--browser is independent of --local-only and --setup")
+        if not _WIN:
+            ap.error("--browser requires Windows (Edge or Chrome). Use yueying mcp for local files or URLs.")
+        from yueying.bridge.policy import browser
+        try:
+            browser()
+            import win32pipe
+        except ValueError as exc:
+            ap.error(str(exc))
+        except ImportError:
+            ap.error("Windows browser support requires pywin32. Run python -m pip install pywin32.")
         from yueying.bridge.tools import serve
         return serve(a.check)
     global _LOCAL_ONLY

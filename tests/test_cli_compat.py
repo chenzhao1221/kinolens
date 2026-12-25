@@ -67,7 +67,9 @@ def _json_line(p: subprocess.CompletedProcess) -> dict:
 # ---------------------------------------------------------------------------------------------- byte identity
 
 @pytest.mark.parametrize("name", ["test", "test_zh"])
-def test_no_asr_output_byte_identical_to_0_1_3(name, tmp_path, cli_env, TEST_MP4, TEST_ZH):
+def test_no_asr_output_byte_identical_to_0_1_3(name, tmp_path, cli_env, request):
+    if request.getfixturevalue("TEST_MP4" if name == "test" else "TEST_ZH").parent != REPO / "test-media":
+        pytest.skip("historical byte comparison requires the original 1280x720 clip")
     src = (REPO / "test-media" / f"{name}.mp4").as_posix()      # same spelling as the baseline run
     out = str(tmp_path / "out")
     p = run_cli([src, "--no-asr", "--profile", "full", "--out", out, "--json"], cli_env)
@@ -99,7 +101,7 @@ def test_manifest_on_disk_has_schema_2_and_additive_keys(tmp_path, cli_env, TEST
     datetime.fromisoformat(m["created_at"])          # ISO 8601 with local offset
     assert set(m["options"]) == OPTION_KEYS
     assert m["options"]["no_asr"] is True and m["options"]["profile"] == "full"
-    assert m["options"]["model"] == "large-v3-turbo" and m["options"]["device"] == "auto"
+    assert m["options"]["model"] == "auto" and m["options"]["device"] == "auto"
     assert m["options"]["scene"] == 0.3 and m["options"]["ui_lang"] == "zh"
     # every 0.1.x key is still there with the same value
     old = json.loads(_norm(_fixture("test", "manifest.json"), out))
@@ -340,18 +342,19 @@ def test_model_auto_real_asr_run(tmp_path, cli_env, TEST_ZH):
     p = run_cli([TEST_ZH.as_posix(), "--out", out, "--profile", "full", "--model", "auto", "--json"],
                 cli_env, timeout=1800)
     assert p.returncode == 0, p.stdout + p.stderr
-    assert re.search(r"^  模型 (large-v3-turbo，设备 (cuda \(float16\)|vulkan \(f16\))|small，设备 cpu \(int8\))",
+    assert re.search(r"^  模型 (large-v3-turbo，设备 cuda \(float16\)|[\w-]+，设备 vulkan \(f16\)|small，设备 cpu \(int8\))",
                      p.stdout, re.M), p.stdout
     assert re.search(r"^  检测语言 zh（置信度 \d+%）$", p.stdout, re.M)
     assert re.search(r"^  识别进度 \d+%$", p.stdout, re.M) or "设备 vulkan" in p.stdout
     assert "      没有可用字幕，做本地语音识别" in p.stdout
     m = _json_line(p)
-    ts = m["text_source"]
-    assert ts["kind"] == "asr" and ts["requested_model"] == "auto" and ts["model"] in ("large-v3-turbo", "small")
+    disk = json.loads((Path(out) / "manifest.json").read_text(encoding="utf-8"))
+    ts = disk["text_source"]
+    assert m["text_source"]["model"] == ts["model"]
+    assert ts["kind"] == "asr" and ts["requested_model"] == "auto" and ts["model"] in models.MODEL_SIZES
     assert ts["count"] >= 1 and (ts["desc"].startswith("本地语音识别 faster-whisper ")
                                  or ts["desc"].startswith("本地语音识别 whisper.cpp "))
     assert not (Path(out) / "audio.wav").exists()
     txt = (Path(out) / "transcript.txt").read_text(encoding="utf-8")
     assert txt.startswith("[00:0")
-    disk = json.loads((Path(out) / "manifest.json").read_text(encoding="utf-8"))
-    assert disk["options"]["model"] == "auto" and disk["text_source"]["model"] == ts["model"]
+    assert disk["options"]["model"] == "auto"

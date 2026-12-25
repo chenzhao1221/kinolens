@@ -1,6 +1,6 @@
 .git
 .github
-.venv
+.venv*
 dist
 build
 docs

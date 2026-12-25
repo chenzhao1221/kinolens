@@ -35,7 +35,6 @@
 Windows 和项目 `.venv`，Python 3.13.14。使用本机已有的 ffprobe、FFmpeg、Vulkan 和模型。新增 12 个用例，时钟只替换测试中的桥接计时，未调整系统时间。新测试覆盖两个到期边界、状态与文字读取、取帧续期、缓存命中与缺失、重启、旧记录、并发跨越截止时间、容量回滚、刷新去重、失败与取消、模拟进程中断和本地文件保护。
 
 ~~~powershell
-$env:PATH = 'H:\video-project\tools\bin;' + $env:PATH
 $env:COLUMNS = '160'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $py = '.\.venv\Scripts\python.exe'

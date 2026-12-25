@@ -23,7 +23,6 @@ from yueying.bridge.policy import Config, Failure, page
 
 VIDEO = Path(__file__).resolve().parents[1] / "test-media" / "test_zh_small.mp4"
 URL = "https://www.douyin.com/video/123"
-probe = pytest.mark.skipif(not shutil.which("ffprobe"), reason="requires ffprobe")
 
 
 class Fake:
@@ -179,7 +178,6 @@ def test_reject_paths(mgr, tmp_path):
 
 
 @pytest.mark.parametrize("bad", [b"<html>", b'{"msg":"forbidden"}', b"\0\0\0\x14ftypisom"])
-@probe
 def test_bad_media(tmp_path, mgr, bad):
     f = tmp_path / "bad.mp4"
     f.write_bytes(bad)
@@ -194,7 +192,6 @@ def test_mixed_cid(mgr):
     assert wait(mgr, jid)["error"]["code"] == "AMBIGUOUS_MEDIA"
 
 
-@probe
 def test_dual(mgr, tmp_path):
     video, audio = tmp_path / "video.m4s", tmp_path / "audio.m4s"
     ff("-an", "-c", "copy", "-f", "mp4", video)
@@ -206,7 +203,6 @@ def test_dual(mgr, tmp_path):
     assert not video.exists() and not audio.exists()
 
 
-@probe
 @pytest.mark.parametrize("kind", ["ts", "fmp4"])
 def test_segmented(mgr, tmp_path, kind):
     pieces = hls(tmp_path, kind)
@@ -240,11 +236,10 @@ def packets(pieces, kind):
             seq += 1
 
 
-@probe
 @pytest.mark.parametrize("kind", ["silent", "direct", "dual", "ts", "fmp4"])
 def test_pipeline(mgr, tmp_path, kind):
     if kind != "silent" and not os.getenv("YUEYING_BRIDGE_TEST_ASR"):
-        pytest.skip("opt-in local Vulkan integration")
+        pytest.skip("opt-in local ASR integration")
     t = time.perf_counter()
     app = tools.browser_tools(mgr)
     url = URL if kind != "dual" else "https://www.bilibili.com/video/BV1234567890/?p=2"
@@ -657,3 +652,47 @@ def test_policy_allows_hlsjs_demo_exact_only():
     with pytest.raises(policy.Failure) as exc:
         policy.page("https://hlsjs.video-dev.org/demo/?src=https://evil.example/a.m3u8")
     assert exc.value.code == "DOMAIN_NOT_ALLOWED"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows named pipes")
+def test_parallel_browsers(monkeypatch, tmp_path):
+    from yueying.bridge import policy
+    from yueying.bridge.preferences import configure
+    monkeypatch.setattr(policy, "CONFIG", tmp_path / "config.json")
+    real_address = ipc.address
+    monkeypatch.setattr(ipc, "address", lambda: real_address() + ".test-" + str(os.getpid()))
+    links, handles = [], []
+    try:
+        for browser, letter in (("Edge", "a"), ("Chrome", "b")):
+            monkeypatch.setenv("YUEYING_BRIDGE_BROWSER", browser)
+            configure("install", downloads=tmp_path / browser, extension=letter * 32)
+            links.append(ipc.Link(letter * 32))
+        for i, browser in enumerate(("Edge", "Chrome")):
+            monkeypatch.setenv("YUEYING_BRIDGE_BROWSER", browser)
+            cfg = Config.load()
+            assert cfg.downloads == tmp_path / browser
+            h = ipc.connect()
+            handles.append(h)
+            ipc.write_pipe(h, dict(v=1, type="HELLO", extension=cfg.extension))
+            assert ipc.read_pipe(h)["type"] == "PING"
+            ipc.write_pipe(h, dict(v=1, type="PONG"))
+            assert links[i].online.wait(3)
+        assert all(link.online.is_set() for link in links)
+    finally:
+        for handle in handles:
+            handle.Close()
+        for link in links:
+            link.close()
+
+
+def test_unsupported_platform_and_binary(monkeypatch, capsys):
+    from yueying import mcp_server
+    from yueying.vulkan import download
+    monkeypatch.setattr(mcp_server, "_WIN", False)
+    with pytest.raises(SystemExit):
+        mcp_server.main(["--browser"])
+    assert "requires Windows" in capsys.readouterr().err
+    monkeypatch.setattr(download.sys, "platform", "linux")
+    monkeypatch.setattr(download, "fetch", lambda *a, **k: pytest.fail("unexpected download"))
+    with pytest.raises(RuntimeError, match="Windows x64"):
+        download.install_binaries(force=True)

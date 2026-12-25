@@ -237,7 +237,7 @@ def main(argv=None) -> int:
             from .mcp_server import main as _mcp_main
         except ImportError as e:
             sys.stderr.write(f"yueying mcp: the MCP server module is not available ({e}).\n"
-                             f"Reinstall with: pip install -U \"yueying>=0.2\"\n")
+                             f"Reinstall with: python -m pip install .\n")
             return 1
         return _mcp_main(args[1:])
 
@@ -254,8 +254,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", help="输出目录（默认 ./yueying_out/<视频名>；多个视频时是它们的父目录）")
     ap.add_argument("--all", action="store_true", help="链接是 B站 分 P / 合集 / 播放列表时，把里面的视频全部处理（默认只取第一个）")
     ap.add_argument("--lang", help="语音语言代码，如 zh / en / ja；默认自动检测")
-    ap.add_argument("--model", default="large-v3-turbo",
-                    help="whisper 模型：tiny/base/small/medium/large-v3/large-v3-turbo（默认）/auto（有显卡 large-v3-turbo，否则 small）")
+    ap.add_argument("--model", default="auto",
+                    help="whisper 模型：tiny/base/small/medium/large-v3/large-v3-turbo/auto（默认，按设备选模型）")
     ap.add_argument("--device", default="auto", choices=["auto", "vulkan", "cuda", "cpu"],
                     help="识别设备：auto（默认，AMD 环境优先 Vulkan，失败再试原后端）/ vulkan / cuda / cpu")
     ap.add_argument("--profile", default="lean", choices=["lean", "full"],

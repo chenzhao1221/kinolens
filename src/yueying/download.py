@@ -14,16 +14,12 @@ def is_url(s: str) -> bool:
 
 
 def require_yt_dlp():
-    """Import yt-dlp (optional group ``download``) or raise an actionable error."""
+    """Import yt-dlp lazily or raise an actionable error."""
     try:
         import yt_dlp
         return yt_dlp
     except ImportError as e:
-        raise RuntimeError(
-            "下载功能需要可选依赖 yt-dlp（可选组 download），当前精简安装未包含。"
-            "请安装：pip install -e \".[download]\"（或 pip install \"yueying[download]\"）；"
-            "本地文件处理不需要该依赖。"
-        ) from e
+        raise RuntimeError("当前 Python 环境缺少 yt-dlp，请运行 python -m pip install yt-dlp。") from e
 
 
 class _YtDlpLogger:

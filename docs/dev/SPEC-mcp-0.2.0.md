@@ -1,3 +1,5 @@
+> 历史上游资料，仅用于追溯旧版设计。文中的发布地址、安装命令和版本信息不适用于本地版，请使用[当前安装说明](../../README.md)。
+
 # yueying 0.2.0 — MCP server implementation spec (FINAL)
 
 Base: Design 1 (child-process CLI wrapper, source-keyed idempotent long-poll, separate paged image tool). Grafted: Design 2's read-side tools (range transcript, search, list) and canonical keys; Design 3's `--setup`, `model=auto`, familiar tool names, `mode` enum, model-cache check, `.job` marker, timeouts, process-tree kill, listing artefacts. Every unresolved question is decided below (section 14).

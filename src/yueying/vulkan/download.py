@@ -6,6 +6,7 @@ model is downloaded into ``paths.primary_models_dir()`` with resume support.
 from __future__ import annotations
 
 import os
+import platform
 import sys
 import time
 import urllib.request
@@ -209,7 +210,7 @@ def _unzip_into(zip_path: Path, target: Path) -> list[str]:
             if info.is_dir():
                 continue
             dest = (target / info.filename).resolve()
-            if not str(dest).startswith(str(target.resolve())):
+            if not dest.is_relative_to(target.resolve()):
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             with z.open(info) as src, dest.open("wb") as out:
@@ -222,6 +223,8 @@ def install_binaries(log=print, force: bool = False) -> list[str]:
     if paths.cli_ready() and not force:
         log(f"  whisper-cli 已存在，跳过：{paths.cli_path()}")
         return []
+    if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise RuntimeError("预编译包仅适用于 Windows x64。请使用 CPU 或通过 YUEYING_VULKAN_BIN 指定本机 whisper-cli。")
     tmp_zip = paths.app_dir() / BIN_ASSET
     log("  下载 whisper-cli 二进制包（约 48 MB）…")
     fetch(_release_url(BIN_ASSET), tmp_zip, label="下载二进制")

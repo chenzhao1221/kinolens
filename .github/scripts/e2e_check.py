@@ -24,7 +24,7 @@ ENV = dict(os.environ, PYTHONUTF8="1", HF_HUB_DISABLE_PROGRESS_BARS="1", TQDM_DI
 def cli_run(out: Path) -> dict:
     """CLI path: English clip, real recognition, keyframes, report."""
     cmd = [sys.executable, "-m", "yueying.cli", str(EN), "--model", "tiny", "--device", "cpu",
-           "--lang", "en", "--out", str(out), "--json"]
+           "--lang", "en", "--profile", "full", "--out", str(out), "--json"]
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=ENV)
     print(p.stdout[-2000:], file=sys.stderr)
     assert p.returncode == 0, p.stdout[-4000:]
@@ -51,7 +51,7 @@ async def mcp_run(out_root: Path) -> None:
                 await session.initialize()
                 res = await session.call_tool(
                     "watch_video",
-                    {"video": str(ZH), "model": "tiny", "language": "zh", "wait_seconds": 1200},
+                    {"video": str(ZH), "model": "tiny", "language": "zh", "mode": "full", "wait_seconds": 1200},
                 )
                 text = res.content[0].text
                 assert text.startswith("DONE video_id="), text[:800]

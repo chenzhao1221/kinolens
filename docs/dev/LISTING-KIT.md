@@ -1,3 +1,5 @@
+> 历史上游资料，仅用于追溯旧版设计。文中的发布地址、安装命令和版本信息不适用于本地版，请使用[当前安装说明](../../README.md)。
+
 # 目录站提交清单与文案（yueying 0.2.0，2026-09-12）
 
 已自动完成：PyPI 0.2.0、官方 MCP Registry（io.github.vsh5dvsch7-png/yueying，active）、GitHub 仓库描述与 20 个 topics。

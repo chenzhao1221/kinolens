@@ -128,6 +128,8 @@ def test_parse_line_plain(line):
 def _replay_job(tmp_path, monkeypatch, *, create_manifest=True, model_cached=True):
     """Run a Job whose child just prints the fixture; the entry gets the fixture's manifest as manifest.json."""
     hub = tmp_path / "hub"
+    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
     monkeypatch.setenv("YUEYING_VULKAN_HOME", str(tmp_path / "no-vulkan"))
     if model_cached:
         snap = hub / "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo" / "snapshots" / "abc"
@@ -185,6 +187,8 @@ def test_job_model_not_cached_message(tmp_path, monkeypatch):
 def test_model_cache_status(tmp_path, monkeypatch):
     hub = tmp_path / "hub"
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
     monkeypatch.setenv("YUEYING_VULKAN_HOME", str(tmp_path / "no-vulkan"))
     assert S._model_cache_status("small", "auto") == (False, "~480 MB")
     assert S._model_cache_status("auto", "auto") == (False, "~480 MB (CPU) / ~1.6 GB (GPU)")
@@ -421,14 +425,8 @@ def test_launch_command_prefers_installed_executable(monkeypatch, tmp_path):
     exe = Path(sys.executable).parent / ("yueying-mcp.exe" if os.name == "nt" else "yueying-mcp")
     monkeypatch.delenv("UV_INTERNAL__PARENT_INTERPRETER", raising=False)
     if exe.is_file():
-        assert not S._ephemeral_env()
         assert S._launch_command() == [str(exe)]
     fake = tmp_path / "uv" / "cache" / "archive-v0" / "abc" / "Scripts" / "python.exe"
     monkeypatch.setattr(sys, "executable", str(fake))
-    assert S._ephemeral_env()
     monkeypatch.setattr(S.shutil, "which", lambda name: "C:/uvx.exe" if name == "uvx" else None)
-    # an ephemeral (uvx cache) interpreter: print the ABSOLUTE uvx path, never the bare token (hosts lack PATH)
-    assert S._launch_command() == [os.path.abspath("C:/uvx.exe"), "yueying", "mcp"]
-    assert os.path.isabs(S._launch_command()[0])
-    monkeypatch.setattr(S.shutil, "which", lambda name: None)
     assert S._launch_command() == [str(fake), "-m", "yueying", "mcp"]

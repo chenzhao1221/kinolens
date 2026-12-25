@@ -11,20 +11,34 @@ GIB = 1024 ** 3
 MODES = ("auto", "local", "native")
 CLOUD = ("ask_first", "always", "ask_each", "never")
 CONFIG = Path.home() / ".yueying-bridge" / "config.json"
+
+
+def browser():
+    name = os.getenv("YUEYING_BRIDGE_BROWSER", "Edge").strip().title()
+    if name not in ("Edge", "Chrome"):
+        raise ValueError("YUEYING_BRIDGE_BROWSER must be Edge or Chrome")
+    return name
+
+
+def config_path():
+    # Preserve the existing Edge installation and its cache.
+    return CONFIG if browser() == "Edge" else CONFIG.parent / "chrome" / "config.json"
+
+
 MESSAGES = {
     "DOMAIN_NOT_ALLOWED": "只接受受支持站点的 HTTPS 视频页面。",
-    "BRIDGE_OFFLINE": "请打开 Edge，检查扩展和当前用户的 Native Host 注册。",
-    "BRIDGE_BUSY": "当前用户已有一个浏览器模式实例。",
+    "BRIDGE_OFFLINE": "请打开所选浏览器，检查扩展和当前用户的 Native Host 注册。",
+    "BRIDGE_BUSY": "当前浏览器已有一个桥接实例，请先停止它。",
     "AMBIGUOUS_MEDIA": "无法确认当前作品或音视频轨归属。",
     "FAILED_SNIFF_TIMEOUT": "未找到目标媒体，请检查后台播放权限。",
     "UNSUPPORTED_STREAM_TYPE": "不支持这种播放清单、加密或直播。",
     "FAILED_DOWNLOAD_AUTH": "下载未获授权，请检查访问权限。",
     "FAILED_INTEGRITY_CHECK": "媒体不完整、音画不同步或无法解码。",
-    "HANDOFF_REJECTED": "文件交接失败，请核对 Edge 下载目录和文件名。",
+    "HANDOFF_REJECTED": "文件交接失败，请核对浏览器 下载目录和文件名。",
     "QUOTA_EXCEEDED": "媒体过大或工作区空间不足。",
     "INDEX_FAILED": "索引失败，请检查本地模型和设备。",
     "CANCELED": "已取消。",
-    "INTERRUPTED_BROWSER_CLOSED": "浏览器连接中断，请重新打开 Edge。",
+    "INTERRUPTED_BROWSER_CLOSED": "浏览器连接中断，请重新打开所选浏览器。",
     "TAB_RELEASED": "任务页已被接管或导航离开。",
     "NETWORK_TEMPORARY": "网络传输中断。",
     "DOWNLOAD_FAILED": "下载失败，请检查静默保存设置、跳转和站点权限。",
@@ -34,7 +48,7 @@ MESSAGES = {
     "EXPORT_FAILED": "请指定工作区外已有的本地文件夹，检查权限及同名文件。",
     "NOT_READY": "任务尚未就绪。",
     "INVALID_ARGUMENT": "请核对参数名称、类型、时间范围和数量。",
-    "SETUP_REQUIRED": "请检查桥接配置、FFmpeg 和 ffprobe。",
+    "SETUP_REQUIRED": "请运行 yueying-bridge Install 并检查 FFmpeg 和 PyAV。",
     "TIMEOUT": "处理超时，请检查浏览器和本地工具。",
 }
 RETRY = {"NETWORK_TEMPORARY", "BRIDGE_OFFLINE", "INTERRUPTED_BROWSER_CLOSED",
@@ -78,13 +92,13 @@ def local_directory(path):
 @dataclass(frozen=True)
 class Config:
     downloads: Path | None = None
-    workspace: Path = field(default_factory=lambda: CONFIG.parent / "cache")
+    workspace: Path = field(default_factory=lambda: config_path().parent / "cache")
     extension: str = ""
     limit: int = GIB
     capacity: int = 20 * GIB
     ttl: int = 30 * 86400
     chunk: int = 256 * 1024
-    ffprobe: str = "ffprobe"
+    ffprobe: str = ""  # accepted for legacy configs, no longer executed
     media_ttl: int = 1800
     understanding: str = "auto"
     allow_media_export: bool = False
@@ -96,12 +110,12 @@ class Config:
     def parse(cls, obj, *, require_bridge=True):
         require(isinstance(obj, dict))
         data = obj.copy()
-        data["workspace"] = local_directory(data.get("workspace", CONFIG.parent / "cache"))
+        data["workspace"] = local_directory(data.get("workspace", config_path().parent / "cache"))
         if require_bridge or "downloads" in data or "extension" in data:
             require(re.fullmatch("[a-p]{32}", data.get("extension", "")))
             data["downloads"] = local_directory(data.get("downloads", ""))
         c = cls(**data)
-        require(c.chunk in (262144, 524288) and isinstance(c.ffprobe, str) and c.ffprobe)
+        require(c.chunk in (262144, 524288) and isinstance(c.ffprobe, str))
         require(all(type(i) is int and i > 0 for i in (c.ttl, c.media_ttl, c.limit, c.capacity)))
         require(c.understanding in MODES and c.cloud_video_policy in CLOUD)
         require(all(type(b) is bool for b in (c.allow_media_export, c.setup_prompted, c.setup_complete)))
@@ -110,13 +124,13 @@ class Config:
     @classmethod
     def load(cls):
         try:
-            return cls.parse(json.loads(CONFIG.read_text(encoding="utf-8-sig")))
+            return cls.parse(json.loads(config_path().read_text(encoding="utf-8-sig")))
         except Exception:
             raise Failure("SETUP_REQUIRED") from None
 
 
 def page(url):
-    """Strip tracking fields. Never propagate arbitrary query strings to Edge."""
+    """Strip tracking fields. Never propagate arbitrary query strings to the browser."""
     err = "DOMAIN_NOT_ALLOWED"
     require(isinstance(url, str) and 0 < len(url) <= 2048 and not re.search(r"[\s\\\x00-\x1f]", url), err)
     try:

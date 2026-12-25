@@ -13,7 +13,7 @@ for %%P in (python py) do (
 )
 if not defined PY (
   echo Python 3.10+ not found. Install from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
-  echo Or skip this script and use uv instead:  winget install astral-sh.uv  then  uvx yueying mcp --setup
+  echo Run this installer again after installing Python.
   pause & exit /b 1
 )
 
@@ -26,7 +26,8 @@ echo [2/4] pip install yueying (faster-whisper, yt-dlp, ffmpeg, mcp) - a few hun
 if exist "%ROOT%pyproject.toml" (
   "%VENV%\Scripts\python.exe" -m pip install -q "%ROOT%."
 ) else (
-  "%VENV%\Scripts\python.exe" -m pip install -q yueying
+  echo Extract the complete source archive before running install.cmd.
+  pause & exit /b 1
 )
 if errorlevel 1 (echo install failed & pause & exit /b 1)
 nvidia-smi >nul 2>&1 && (
@@ -42,9 +43,14 @@ if not exist "%BIN%" mkdir "%BIN%"
 > "%BIN%\yueying.cmd" echo @"%VENV%\Scripts\yueying.exe" %%*
 > "%BIN%\yueying-mcp.cmd" echo @"%VENV%\Scripts\yueying-mcp.exe" %%*
 
+> "%BIN%\yueying-bridge.cmd" echo @"%VENV%\Scripts\yueying-bridge.exe" %%*
 echo [4/4] MCP setup: GPU probe, speech-model download, 2-second smoke test (needs network once)
 "%VENV%\Scripts\yueying.exe" mcp --setup
-if errorlevel 1 echo       setup reported a problem - see the messages above; the server can still be configured.
+if errorlevel 1 (
+  echo Model setup failed. Check the messages above, then retry:
+  echo "%BIN%\yueying.cmd" mcp --setup
+  pause & exit /b 1
+)
 
 set "MCP_EXE=%VENV%\Scripts\yueying-mcp.exe"
 rem JSON needs escaped backslashes, but cmd.exe cannot reliably turn \ into \\ (the %%V:\=\\%% form yields a single
@@ -53,6 +59,7 @@ set "MCP_JSON=%MCP_EXE:\=/%"
 echo.
 echo Done.
 echo   CLI:           "%BIN%\yueying.cmd" ^<video file or URL^>
+echo   Browser setup: "%BIN%\yueying-bridge.cmd" Prepare
 echo   MCP server:    "%MCP_EXE%"
 echo   Claude Code:   claude mcp add --transport stdio --scope user yueying --env PYTHONUTF8=1 -- "%MCP_EXE%"
 echo   Claude Desktop: paste into %%APPDATA%%\Claude\claude_desktop_config.json, then fully quit and reopen Claude:
@@ -67,6 +74,6 @@ echo     }
 echo   }
 echo.
 echo   Cursor / Windsurf / Cline: same block ^(Cline: add "type": "stdio" and "timeout": 1800^).
-echo   Everything runs offline after the first model download.
+echo   Local processing works offline with a cached model.
 echo.
 pause

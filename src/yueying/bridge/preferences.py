@@ -20,6 +20,8 @@ def _save(path, cfg):
     if cfg.downloads is None:
         for key in ("downloads", "extension", "ffprobe"):
             data.pop(key)
+    if not cfg.ffprobe:
+        data.pop("ffprobe", None)
     f = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf8", delete=False)
     tmp = Path(f.name)
     try:
@@ -32,7 +34,7 @@ def _save(path, cfg):
 
 
 def configure(action, **changes):
-    path = policy.CONFIG
+    path = policy.config_path()
     data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     previous = Config.parse(data, require_bridge=False)
     allowed = {"downloads", "extension", "ffprobe", "workspace"} if action == "install" else PREFERENCES
@@ -79,7 +81,7 @@ def main(argv=None):
     install = sub.add_parser("install", help="used by Bridge.ps1", allow_abbrev=False)
     install.add_argument("--downloads", required=True)
     install.add_argument("--extension", required=True)
-    install.add_argument("--ffprobe", required=True)
+    install.add_argument("--ffprobe", help=argparse.SUPPRESS)
     install.add_argument("--workspace")
     args = {k: v for k, v in vars(parser.parse_args(argv)).items() if v is not None}
     if "capacity_gib" in args:

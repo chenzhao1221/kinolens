@@ -83,6 +83,8 @@ def test_env_overrides_find_existing_runtime_and_models(tmp_path, monkeypatch):
     turbo = models / "ggml-large-v3-turbo.bin"
     turbo.write_bytes(b"x" * 4096)
 
+    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
     monkeypatch.setenv("YUEYING_VULKAN_HOME", str(home))
     monkeypatch.setenv("YUEYING_VULKAN_MODELS", str(models))
     monkeypatch.delenv("YUEYING_VULKAN_ICD", raising=False)
@@ -108,6 +110,8 @@ def test_env_overrides_find_existing_runtime_and_models(tmp_path, monkeypatch):
 def test_env_override_isolated_from_legacy_runtime(tmp_path, monkeypatch):
     empty = tmp_path / "empty-vk"
     empty.mkdir()
+    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
     monkeypatch.setenv("YUEYING_VULKAN_HOME", str(empty))
     assert vkpaths.cli_ready() is False
     assert vkpaths.cli_path().parent == empty / "bin"
@@ -160,11 +164,11 @@ def test_auto_prefers_vulkan_and_falls_back_to_original(monkeypatch):
     assert any("Vulkan 转写失败" in ln for ln in logs)
 
 
-def test_missing_optional_backend_gives_actionable_error(monkeypatch):
+def test_missing_backend_gives_actionable_error(monkeypatch):
     monkeypatch.setattr(asr, "_faster_whisper_available", lambda: False)
     monkeypatch.setattr(asr, "_vulkan_runtime_ready", lambda: False)
     log = lambda *_: None
-    with pytest.raises(RuntimeError, match="可选依赖组 asr"):
+    with pytest.raises(RuntimeError, match="pip install faster-whisper"):
         asr.transcribe("x.wav", "small", "cpu", "zh", 1.0, log=log)
     with pytest.raises(RuntimeError, match="没有可用的语音识别后端"):
         asr.transcribe("x.wav", "small", "auto", "zh", 1.0, log=log)
@@ -181,6 +185,8 @@ def test_vulkan_model_cache_status_uses_local_ggml_not_hf(tmp_path, monkeypatch)
     (home / "bin").mkdir(parents=True)
     models = tmp_path / "models"
     models.mkdir()
+    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
     monkeypatch.setenv("YUEYING_VULKAN_HOME", str(home))
     monkeypatch.setenv("YUEYING_VULKAN_MODELS", str(models))
     # no whisper-cli yet: not cached, hint still names the model size
@@ -218,6 +224,8 @@ def test_run_cli_process_failure_is_not_swallowed(tmp_path, monkeypatch):
     home = tmp_path / "vk"
     (home / "bin").mkdir(parents=True)
     (home / "bin" / vkpaths.EXE_NAME).write_bytes(b"x")
+    monkeypatch.delenv("YUEYING_VULKAN_BIN", raising=False)
+    monkeypatch.delenv("YUEYING_VULKAN_MODELS", raising=False)
     monkeypatch.setenv("YUEYING_VULKAN_HOME", str(home))
     monkeypatch.setattr(vk.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a[0], 2, "", "ggml_vulkan: device lost"))

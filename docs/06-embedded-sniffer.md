@@ -1,6 +1,6 @@
 # 阅影内置媒体嗅探 · 2026-12-25
 
-Edge 只需加载阅影扩展。首次安装见[部署手册](browser-bridge.md)。旧用户执行 `.\scripts\Bridge.ps1 Prepare`，然后在 `edge://extensions` 刷新原阅影扩展。同步沿用原目录，只清理旧版生成的 `config.mjs`，不改 Native Host 注册、`config.json`、下载偏好或缓存。其他扩展无需操作。
+Edge 和 Chrome 只需加载阅影扩展。首次安装和旧扩展 ID 迁移见[部署手册](browser-bridge.md)。
 
 ## 代码来源与差异
 
@@ -63,5 +63,5 @@ Edge 只需加载阅影扩展。首次安装见[部署手册](browser-bridge.md)
 兼容与清理：
 
 - 旧缓存：过期原片的旧 D3 任务仍为 READY，media_available=false，转写仍可读取（2 段，内容与新任务一致）。本次新任务随后可被普通 watch 直接命中。
-- 下载目录 I:\downloads\agent-video-bridge：每个用例结束后均为 0 个文件。
+- 下载目录 <下载目录>\agent-video-bridge：每个用例结束后均为 0 个文件。
 - 无 ffmpeg、ffprobe、whisper 残留进程；仅扩展自身拉起的 yueying-host 仍在运行。

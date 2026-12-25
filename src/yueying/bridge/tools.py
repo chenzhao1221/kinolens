@@ -134,7 +134,7 @@ def browser_tools(manager):
 
     @app.tool()
     def watch_video(url: str, refresh_media: Annotated[bool, Field(strict=True)] = False) -> dict:
-        """Analyze an authorized video page in Edge. Reuse results unless explicitly asked to refresh expired media."""
+        """Analyze an authorized video page in the configured browser. Reuse results unless explicitly asked to refresh expired media."""
         return manager.watch(url, refresh_media)
 
     @app.tool()
@@ -215,5 +215,5 @@ def serve(check=False):
         browser_tools(manager).run(transport="stdio")
         return 0
     except Failure as exc:
-        print(exc.code, exc, file=sys.stderr)
+        print(exc.code, exc.public()["message"], file=sys.stderr)
         return 1
