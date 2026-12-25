@@ -2,7 +2,7 @@
 
 本文面向**后续继续修改代码**的开发者，说明仓库结构、端到端数据流、已经踩过的边界约束、本地调试方法和回归 / 真机验收清单。安装、部署和使用见 [使用与部署手册](browser-bridge.md)；真机数据与根因记录见 [03 真机适配与验收报告](03-handoff.md)。
 
-> 对应本地分支 `feat/agent-video-browser`，代码提交 `90eb4ca`，报告提交 `8fc6132`。两个原有 remote 都指向上游，**不要 push**。行号以 `8fc6132` 为准，后续改动后以函数名为准。
+> 对应本地分支 `feat/agent-video-browser`，真机验收基线 `90eb4ca`，报告提交 `8fc6132`。后续修改见 [04 媒体生命周期](04-media-lifecycle.md)。两个原有 remote 都指向上游，**不要 push**。行号以 `8fc6132` 为准，后续改动后以函数名为准。
 
 ## 目录
 
@@ -53,6 +53,7 @@ tests/
 docs/
   browser-bridge.md      使用与部署手册
   development.md         本文
+  04-media-lifecycle.md  媒体与分析结果的期限、恢复和测试
   03-handoff.md          真机适配与验收报告
   02-handoff.md          早期隔离 Edge 阶段交接
 ```
@@ -84,7 +85,7 @@ flowchart LR
 
 文字链路：
 
-1. **提交**：`watch_video(url)` → `Manager.watch()` 调用 `policy.page()` 规范化地址并计算缓存 key，去重后入队，返回 `{job_id, state}`。
+1. **提交**：`watch_video(url, refresh_media=False)` → `Manager.watch()` 调用 `policy.page()` 规范化地址并计算缓存 key，去重后入队，返回 `{job_id, state}`。
 2. **下发**：工作线程 `Manager._worker()` 把状态置为 `OPENING_TAB`，`acquire()` 通过 `Link.send()` 发送 `START`（含 `url`、`limit`、`chunk`）。
 3. **转发**：`yueying-host` 在管道与 Edge Native Messaging 之间转发长度前缀 JSON，只放行 `PROGRESS`、`DIAG`、`FILE_READY`、`CHUNK`、`END`、`CANCELED`、`ERROR`、`PONG`、`PING`。
 4. **开页**：`worker.mjs` 的 `open()` 创建 `active:false` 的 `about:blank` 标签页并静音，安装会话级 DNR 规则 7101（阻止该标签页主框架导航）和 7102（只允许目标站点的页面地址），再导航到目标地址，上报 `SNIFFING`。
@@ -94,7 +95,7 @@ flowchart LR
    - `segmented`：`hls.mjs` 的 `stream()` 逐片读取，按 `chunk` 大小发送 base64 `CHUNK`，每块等待 `ACK`，结束后发送 `END`。
 7. **接管与校验**：`acquire()` 核对返回的 key（B 站还核对 cid 与两条轨），`media.take()` 把文件移入工作区，`media.Chunks` 把分块写成 `stream.ts` 或 `stream.mp4`。状态进入 `VERIFYING`，`media.verify()` 做签名、ffprobe、音画对齐、时长比对和三点解码；双轨或 HLS 用 `-c copy` 无损封装为 `source.mp4`。
 8. **索引**：状态进入 `INDEXING`，`Manager.index()` 以 `--local-only` 启动阅影索引子进程（Vulkan 转写），校验 `index/manifest.json`，写入 `ready.json`，状态变为 `READY`。
-9. **读取**：`get_transcript` / `get_frames` 只读取 `READY` 任务的 manifest 与源文件。
+9. **读取**：`READY` 只要求索引有效。`get_transcript` 读取 manifest，`get_frames` 优先查任务内的帧缓存，未命中才检查原片。原片不可用时返回 `MEDIA_EXPIRED`，不会触发获取。
 
 ## 3. 消息协议与状态
 
@@ -187,6 +188,14 @@ flowchart LR
 - 索引阶段取消会终止索引子进程（`child.kill("canceled")`）。真机实测：下载中取消 0.41 秒进入 `CANCELED`，转写中取消 0.60 秒终止 `whisper-cli.exe`，无孤儿进程。
 - `clean()` 只处理带 `.yueying` 标记且目录名为 UUID v4 的目录，并逐个检查路径不是链接或重解析点。
 
+#### 原片和结果分开计时
+
+- `Config.media_ttl` 默认 1800 秒，与获取阶段的超时相互独立。`_worker()` 完成索引后启动计时，`store_frame()` 仅在新帧写入成功时续期。`_touch()` 只更新结果的访问时间，`ttl` 默认 604800 秒。
+- `ready.json` 通过同目录的 `ready.tmp` 原子替换，保存 `media_expires_at`、`frames` 和 `page_id`。旧任务缺少截止时间时使用 manifest 修改时间加媒体 TTL。恢复时校验 UUID、目录标记、文件名、索引中的 source 以及现存文件的安全性。原片缺失不阻止恢复。
+- 帧文件名由请求宽度和请求秒数的双精度编码生成。帧表记录请求时间、实际时间和宽度，不接受外部路径。每个任务的 `frame_lock` 保护查找与生成，`readers` 保护整个读取过程。FFmpeg 沿用 `_FF` 并发限制，解码期间不持有 Manager 全局锁。
+- `sweep()` 先删除已过期的受管原片并重算大小，再按结果 TTL 和容量回收整个任务。JPEG 及元数据增量计入容量。写入失败回滚新图片，重启时移除未登记的桥接帧、临时音频和未完成的临时文件。
+- 默认优先复用有原片的结果，再复用仅有索引的结果。显式 `refresh_media=true` 跳过缺失原片的结果并复用进行中的任务，否则创建新任务。短链与演示页保留规范化页面地址的 SHA-256 摘要用于匹配，落地 key 的核对逻辑不变。
+
 ### 4.7 文件接管与路径安全
 
 - `media.safe()` 在解析路径前逐级检查，拒绝符号链接、junction 等重解析点，文件还必须是普通文件且只有一个硬链接。
@@ -253,6 +262,8 @@ $env:PATH = '<ffprobe 所在目录>;' + $env:PATH
 & .\.venv\Scripts\python.exe -m pytest -q -m "not net and not asr" --tb=short
 .\scripts\Bridge.ps1 Check
 ~~~
+
+本轮生命周期回归与集成测试命令、环境和跳过项见 [04 媒体生命周期](04-media-lifecycle.md)。使用临时工作区和可控时钟，无需操作日常 Edge 或真实缓存。
 
 在 `8fc6132` 上的实测结果：
 

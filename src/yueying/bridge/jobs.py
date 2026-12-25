@@ -1,5 +1,6 @@
 """Serial acquisition with per-attempt mailboxes and a disk-backed ready cache."""
 import contextlib
+import hashlib
 import json
 import os
 import queue
@@ -28,6 +29,10 @@ def _write_diag(job_id, key, diag):
 FINAL = {"READY", "FAILED", "CANCELED"}
 LOST = "INTERRUPTED_BROWSER_CLOSED"
 INDEX = "INDEX_FAILED"
+SOURCES = {"source.mp4", "raw.mp4", "raw.webm"}
+SCRATCH = {"ready.tmp", "index/manifest.json.tmp",
+           "index/audio.wav", "index/audio.wav.json", "index/audio.wav.txt", "index/audio.wav.srt"}
+FRAME = re.compile(r"frame-[0-9]{3,4}-[0-9a-f]{16}\.jpg")
 
 
 @dataclass
@@ -47,6 +52,14 @@ class Task:
     size: int = 0
     info: dict = field(default_factory=dict)
     source: Path | None = None
+    media_expires_at: float | None = None
+    frames: dict = field(default_factory=dict)
+    frame_lock: threading.Lock = field(default_factory=threading.Lock)
+    page_id: str = ""
+
+    def media_available(self):
+        return (self.state == "READY" and self.media_expires_at is not None
+                and time.time() < self.media_expires_at and self.source.is_file())
 
     def check(self):
         require(not self.cancel.is_set(), "CANCELED")
@@ -61,7 +74,9 @@ class Task:
 def manifest(root, source):
     path = root / "index" / "manifest.json"
     media.safe(path, True)
-    media.safe(source, True)
+    require(source.parent == root and source.name in SOURCES, INDEX)
+    if os.path.lexists(source):
+        media.safe(source, True)
     m = report.load_manifest(str(path.parent))
     require(Path(m["source"]) == source and number(m["duration"]) and m["duration"] > 0
             and isinstance(m["segments"], list) and isinstance(m["text_source"]["kind"], str), INDEX)
@@ -71,19 +86,30 @@ def manifest(root, source):
     return m
 
 
-def clean(root):
-    """Only delete known output slots of a UUID directory created by this application."""
+def owned(root):
     media.safe(root)
     marker = root / ".yueying"
     media.safe(marker, True)
     require(marker.read_text() == root.name and str(uuid.UUID(root.name, version=4)) == root.name)
-    names = media.NAMES | {n + ".part" for n in media.NAMES}
-    names |= {"stream.ts", "stream.mp4", "source.part.mp4", "source.mp4", "ready.json", "ready.tmp"}
-    for name in names | {"index/manifest.json", "index/.job", "index/.job.tmp", "index/audio.wav", "index/audio.wav.json", "index/audio.wav.txt", "index/audio.wav.srt"}:
+    return marker
+
+
+def remove_files(root, names):
+    for name in names:
         p = root / name
         if os.path.lexists(p):
             media.safe(p, True)
             p.unlink()
+
+
+def clean(root):
+    """Only delete known output slots of a UUID directory created by this application."""
+    marker = owned(root)
+    names = media.NAMES | {n + ".part" for n in media.NAMES}
+    names |= {"stream.ts", "stream.mp4", "source.part.mp4", "source.mp4", "ready.json",
+              "index/manifest.json", "index/.job", "index/.job.tmp"}
+    names.update(p.name for p in root.iterdir() if FRAME.fullmatch(p.name))
+    remove_files(root, names | SCRATCH)
     with contextlib.suppress(OSError):
         (root / "index").rmdir()
     if list(root.iterdir()) == [marker]:
@@ -107,20 +133,29 @@ class Manager:
     def _restore(self):
         for root in self.base.iterdir():
             try:
-                if str(uuid.UUID(root.name, version=4)) != root.name:
-                    continue
-                marker, ready = root / ".yueying", root / "ready.json"
-                media.safe(marker, True)
-                require(marker.read_text() == root.name)
+                owned(root)
+                ready = root / "ready.json"
                 if not ready.exists():
                     clean(root)
                     continue
                 media.safe(ready, True)
                 d = json.loads(ready.read_text(encoding="utf8"))
-                require(d["name"] in {"source.mp4", "raw.mp4", "raw.webm"})
+                require(d["name"] in SOURCES)
                 j = Task(root.name, "", d["key"], state="READY", title=d["title"], cid=d["cid"],
                          used=ready.stat().st_mtime, source=root / d["name"], info=d["info"], progress=1)
                 manifest(root, j.source)
+                # Legacy ready.json mtime tracks reads. Only the index dates completion.
+                expiry = d.get("media_expires_at")
+                if expiry is None:
+                    expiry = (root / "index/manifest.json").stat().st_mtime + self.cfg.media_ttl
+                require(number(expiry))
+                j.media_expires_at = expiry if j.source.exists() else None
+                j.page_id = d.get("page_id", "")
+                j.frames = d.get("frames", {})
+                require(isinstance(j.frames, dict))
+                # A crash may leave a JPEG before its ready.json replacement.
+                orphaned = {p.name for p in root.iterdir() if FRAME.fullmatch(p.name) and p.name not in j.frames}
+                remove_files(root, SCRATCH | orphaned)
                 j.size = self._size(j)
                 self.tasks[j.id] = j
             except Exception:
@@ -133,18 +168,33 @@ class Manager:
     def sweep(self, reserve=0):
         with self.lock:
             require(0 <= reserve <= self.cfg.capacity, "QUOTA_EXCEEDED")
+            now = time.time()
+            # Free expired inputs before evicting any analysis for capacity.
+            for j in self.tasks.values():
+                if j.state != "READY" or j.readers or j.media_expires_at is None:
+                    continue
+                if now < j.media_expires_at and os.path.lexists(j.source):
+                    continue
+                root = self.base / j.id
+                owned(root)
+                require(j.source.parent == root and j.source.name in SOURCES)
+                try:
+                    remove_files(root, {j.source.name})
+                except PermissionError:
+                    continue  # Windows sharing violation. Retry on the next sweep.
+                j.media_expires_at = None
+                j.size = self._size(j)
             total = sum(j.size for j in self.tasks.values())
             for j in sorted(self.tasks.values(), key=lambda x: x.used):
                 if j.state not in FINAL or j.readers:
                     continue
-                if time.time() - j.used < self.cfg.ttl and total + reserve <= self.cfg.capacity:
+                if now - j.used < self.cfg.ttl and total + reserve <= self.cfg.capacity:
                     continue
                 if j.state == "READY":
                     clean(self.base / j.id)
                 total -= j.size
                 del self.tasks[j.id]
             require(total + reserve <= self.cfg.capacity, "QUOTA_EXCEEDED")
-
 
     def _check_bili_cid(self, key, cached_cid):
         if not (key and key.startswith("bili:") and cached_cid):
@@ -158,22 +208,39 @@ class Manager:
             return latest is None or str(latest) == str(cached_cid)
         return True
 
-    def watch(self, url):
+    def watch(self, url, refresh_media=False):
         canonical, key = page(url)
+        # Short links and demo pages only get a media key after acquisition.
+        page_id = "" if key else hashlib.sha256(canonical.encode()).hexdigest()
         with self.lock:
             self.sweep()
+            matches = []
             for j in list(self.tasks.values()):
-                if key and j.key == key and j.state not in {"FAILED", "CANCELED"} and not j.cancel.is_set():
-                    if j.state == "READY" and not self._check_bili_cid(key, j.cid):
-                        if not j.readers:
-                            with contextlib.suppress(Exception):
-                                clean(self.base / j.id)
-                            del self.tasks[j.id]
-                        continue
-                    self._touch(j)
-                    return j.brief()
+                if key:
+                    matches_page = j.key == key
+                else:
+                    matches_page = j.page_id == page_id or (
+                        not j.page_id and j.key == "mux:player" and canonical == "https://hlsjs.video-dev.org/demo/")
+                if not matches_page:
+                    continue
+                if j.state in {"FAILED", "CANCELED"} or j.cancel.is_set():
+                    continue
+                if j.state == "READY" and not self._check_bili_cid(key, j.cid):
+                    if not j.readers:
+                        with contextlib.suppress(Exception):
+                            clean(self.base / j.id)
+                        del self.tasks[j.id]
+                    continue
+                if refresh_media and j.state == "READY" and not j.media_available():
+                    continue
+                matches.append(j)
+            if matches:
+                # Prefer a usable original, then an existing analysis over an in-flight refresh.
+                j = max(matches, key=lambda t: (t.media_available(), t.state == "READY", t.used))
+                self._touch(j)
+                return j.brief()
             require(self.link.online.is_set(), "BRIDGE_OFFLINE")
-            j = Task(str(uuid.uuid4()), canonical, key)
+            j = Task(str(uuid.uuid4()), canonical, key, page_id=page_id)
             self.tasks[j.id] = j
             result = j.brief()
             self.queue.put(j)
@@ -184,7 +251,37 @@ class Manager:
         if j.state == "READY":
             p = self.base / j.id / "ready.json"
             media.safe(p, True)
-            os.utime(p, None)
+            os.utime(p, (j.used, j.used))
+
+    def _persist(self, j, expiry, frames, image=None):
+        """Publish the deadline and frame index together, under the manager lock."""
+        root = self.base / j.id
+        owned(root)
+        ready, tmp = root / "ready.json", root / "ready.tmp"
+        data = dict(key=j.key, title=j.title, cid=j.cid, info=j.info, name=j.source.name,
+                    media_expires_at=expiry, frames=frames, page_id=j.page_id)
+        payload = json.dumps(data, ensure_ascii=False).encode("utf8")
+        if image is None:
+            size = self._size(j) + len(payload)
+        else:
+            # Recount if rebuilding a previously indexed but missing JPEG.
+            size = self._size(j) if image.name in j.frames else j.size + media.safe(image, True)
+            size += len(payload) - media.safe(ready, True)
+        self.sweep(max(0, size - j.size))
+        try:
+            with tmp.open("xb") as f:
+                f.write(payload)
+            os.utime(tmp, (j.used, j.used))
+            tmp.replace(ready)
+        finally:
+            remove_files(root, {"ready.tmp"})
+        j.media_expires_at, j.frames, j.size = expiry, frames, size
+
+    def store_frame(self, j, path, metadata):
+        with self.lock:
+            require(path.parent == self.base / j.id and FRAME.fullmatch(path.name))
+            j.used = time.time()
+            self._persist(j, j.used + self.cfg.media_ttl, j.frames | {path.name: metadata}, path)
 
     def lookup(self, jid):
         self.sweep()
@@ -208,12 +305,14 @@ class Manager:
     def status(self, jid):
         with self.lock:
             j = self.lookup(jid)
-            out = dict(**j.brief(), progress=j.progress, error=j.error)
+            available = j.media_available()
+            out = dict(**j.brief(), progress=j.progress, error=j.error, media_available=available,
+                       media_expires_at=j.media_expires_at if available else None)
             if j.state == "READY":
-                with self.read(jid) as (_, m):
-                    out.update(j.info, title=j.title, text_source=m["text_source"]["kind"],
-                               excerpt="".join(s["text"] for s in m["segments"][:10])[:180],
-                               capabilities={"transcript": bool(m["segments"]), "frames": True})
+                m = manifest(self.base / jid, j.source)
+                out.update(j.info, title=j.title, text_source=m["text_source"]["kind"],
+                           excerpt="".join(s["text"] for s in m["segments"][:10])[:180],
+                           capabilities={"transcript": bool(m["segments"]), "frames": True})
             return out
 
     def cancel(self, jid):
@@ -270,15 +369,14 @@ class Manager:
                 j.check()
                 j.state = "INDEXING"
                 self.index(j, root)
-                d = dict(key=j.key, title=j.title, cid=j.cid, info=j.info, name=j.source.name)
-                tmp = root / "ready.tmp"
-                tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf8")
-                tmp.rename(root / "ready.json")
-                size = self._size(j)
+                owned(root)
+                remove_files(root, SCRATCH)
                 with self.lock:
                     j.check()
-                    self.sweep(size)
-                    j.size, j.state, j.progress, j.used = size, "READY", 1, time.time()
+                    media.safe(j.source, True)
+                    j.used = time.time()
+                    self._persist(j, j.used + self.cfg.media_ttl, {})
+                    j.state, j.progress = "READY", 1
                     j.url = ""
             except Exception as exc:
                 with contextlib.suppress(Exception):
