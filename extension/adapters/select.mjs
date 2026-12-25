@@ -48,8 +48,11 @@ export function inspectPlayer() {
       const visHttps = allVideos.filter(x =>
         getComputedStyle(x).visibility === "visible" && /^https:/.test(x.currentSrc || ""))
       if (visHttps.length === 1) { v = visHttps[0]; deferred = true }
-    } else if (location.hostname === "www.bilibili.com" || location.hostname === "hlsjs.video-dev.org") {
+    } else if (location.hostname === "www.bilibili.com") {
       const visVids = allVideos.filter(x => getComputedStyle(x).visibility === "visible")
+      if (visVids.length === 1) { v = visVids[0]; deferred = true }
+    } else if (location.hostname === "hlsjs.video-dev.org") {
+      const visVids = allVideos.filter(x => getComputedStyle(x).visibility === "visible" && x.readyState >= 1)
       if (visVids.length === 1) { v = visVids[0]; deferred = true }
     }
   }
