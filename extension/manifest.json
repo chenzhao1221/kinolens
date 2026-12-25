@@ -25,7 +25,8 @@
     "https://*.bilivideo.cn/*",
     "https://test-streams.mux.dev/*",
     "https://*.zjcdn.com/*",
-    "https://*.douyincdn.com/*"
+    "https://*.douyincdn.com/*",
+    "https://hlsjs.video-dev.org/*"
   ],
   "background": {
     "service_worker": "worker.mjs",

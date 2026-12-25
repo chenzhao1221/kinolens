@@ -93,7 +93,7 @@ def page(url):
         raise Failure(err) from None
     require(u.scheme == "https", err)
     path = u.path.rstrip("/")
-    if url == "https://test-streams.mux.dev/":
+    if url in ("https://test-streams.mux.dev/", "https://hlsjs.video-dev.org/demo/"):
         return url, None
     if u.netloc in ("www.douyin.com", "douyin.com") and re.fullmatch(r"/video/[0-9]{1,24}", path):
         return "https://www.douyin.com" + path, "dy:" + path[7:]

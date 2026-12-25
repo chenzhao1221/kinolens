@@ -1,5 +1,6 @@
 """Local-only intake, HLS receiver and bounded ffprobe/FFmpeg validation."""
 import base64
+import contextlib
 import hashlib
 import json
 import math
@@ -62,6 +63,8 @@ def take(cfg, root, item, remaining, check):
         check()
         part.rename(dest)
         src.unlink()
+    with contextlib.suppress(OSError):
+        src.parent.rmdir()
     require(safe(dest, True) == size)
     return dest
 

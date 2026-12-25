@@ -66,8 +66,8 @@ async function open(j) {
   ensure(muted.mutedInfo?.muted && !muted.active, "TAB_RELEASED")
   const condition = {tabIds:[tab.id], resourceTypes:["main_frame"]}
   const regexFilter = j.start.startsWith("bili:") ? "^https://www\\.bilibili\\.com/video/BV[a-zA-Z0-9]{10}/?([?#].*)?$"
-    : j.start.startsWith("mux:") ? "^https://test-streams\\.mux\\.dev/$"
-    : "^https://(v\\.douyin\\.com/[a-zA-Z0-9_-]+|www\\.douyin\\.com/video/[0-9]+)/?([?#].*)?$"
+    : j.start.startsWith("mux:") ? "^https://(test-streams\\.mux\\.dev/|hlsjs\\.video-dev\\.org/demo/)$"
+    : "^https://(v\\.douyin\\.com/[a-zA-Z0-9_-]+|www\\.iesdouyin\\.com/share/video/[0-9]{1,24}|www\\.douyin\\.com/video/[0-9]{1,24})/?([?#].*)?$"
   await dnr.updateSessionRules({removeRuleIds:ruleIds, addRules:[
     {id:7101, priority:1, action:{type:"block"}, condition},
     {id:7102, priority:2, action:{type:"allow"}, condition:{...condition, regexFilter}}
@@ -188,15 +188,23 @@ async function download(j, plan) {
       condition:{initiatorDomains:[chrome.runtime.id], requestDomains:domains, resourceTypes:["xmlhttprequest", "other"]}
     }]})
   }
-  await chrome.offscreen.createDocument({url:"offscreen.html", reasons:["BLOBS"], justification:"限制跳转并核对下载字节"})
+  if (!(await chrome.offscreen.hasDocument())) {
+    await chrome.offscreen.createDocument({url:"offscreen.html", reasons:["BLOBS"], justification:"限制跳转并核对下载字节"})
+  }
   const files = []
   let limit = j.limit
-  for (const {url, name} of plan.files) {
-    await guard(j)
-    j.preparing = true
-    const prepared = await chrome.runtime.sendMessage({type:"PREPARE", url, site:plan.site, limit})
-    j.preparing = false
-    ensure(!prepared.error, prepared.error)
+  for (const {url, name, fallbacks} of plan.files) {
+    const candidates = [url, ...(fallbacks || [])]
+    let prepared
+    for (let idx = 0; idx < candidates.length; idx++) {
+      await guard(j)
+      j.preparing = true
+      prepared = await chrome.runtime.sendMessage({type:"PREPARE", url:candidates[idx], site:plan.site, limit})
+      j.preparing = false
+      if (!prepared?.error) break
+      if (prepared.error === "QUOTA_EXCEEDED" || prepared.error === "CANCELED" || prepared.error === "TAB_RELEASED") break
+    }
+    ensure(prepared && !prepared.error, prepared?.error || "DOWNLOAD_FAILED")
     ensure(prepared.url.startsWith("blob:chrome-extension://" + chrome.runtime.id + "/"), "HANDOFF_REJECTED")
     await guard(j)
     const filename = "agent-video-bridge/" + j.job_id + "/" + name
@@ -260,9 +268,12 @@ async function start(m) {
     await acknowledged(j,result)
     j.accepted = true
   } catch (e) {
-    const code = j.signal.reason?.message || e.message
-    error = codes.has(code) ? code : "DOWNLOAD_FAILED"
+    const raw = String(j.signal.reason?.message || e?.message || "")
+    error = codes.has(raw) ? raw : "DOWNLOAD_FAILED"
     if (error === "TAB_RELEASED") j.released = true
+    if (error !== "CANCELED" && error !== "AMBIGUOUS_MEDIA" && error !== "FAILED_SNIFF_TIMEOUT") {
+      send(j, {type:"DIAG", diag:{stage:j.state, errCode:error, rawErr:raw.replace(/https?:\/\/\S+/g, "<url>").slice(0, 120)}})
+    }
   } finally {
     await cleanup(j).catch(() => {})
     active = null

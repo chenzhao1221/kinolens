@@ -19,12 +19,13 @@ export function keyOf(url) {
   ensure(u.protocol === "https:" && !u.username && !u.password && !u.port, "DOMAIN_NOT_ALLOWED")
   const id = u.pathname.match(/^\/video\/([0-9]{1,24})\/?$/)
   if (id && u.hostname === "www.douyin.com") return "dy:" + id[1]
-  if (u.hostname === "v.douyin.com" && /^\/[\w-]+\/?$/.test(u.pathname)) return "short"
+  if ((u.hostname === "v.douyin.com" && /^\/[\w-]+\/?$/.test(u.pathname)) ||
+      (u.hostname === "www.iesdouyin.com" && /^\/share\/video\/[0-9]{1,24}\/?$/.test(u.pathname))) return "short"
   const bv = u.pathname.match(/^\/video\/(BV[A-Za-z0-9]{10})\/?$/)
   const p = u.searchParams.get("p") ?? "1"
   if (bv && u.hostname === "www.bilibili.com" && /^[1-9]\d{0,4}$/.test(p) &&
       u.searchParams.getAll("p").length <= 1) return "bili:" + bv[1] + ":" + p
-  if (u.href === "https://test-streams.mux.dev/") return "mux:player"
+  if (u.href === "https://test-streams.mux.dev/" || u.href === "https://hlsjs.video-dev.org/demo/") return "mux:player"
   fail("DOMAIN_NOT_ALLOWED")
 }
 
@@ -47,7 +48,7 @@ export function inspectPlayer() {
       const visHttps = allVideos.filter(x =>
         getComputedStyle(x).visibility === "visible" && /^https:/.test(x.currentSrc || ""))
       if (visHttps.length === 1) { v = visHttps[0]; deferred = true }
-    } else if (location.hostname === "www.bilibili.com") {
+    } else if (location.hostname === "www.bilibili.com" || location.hostname === "hlsjs.video-dev.org") {
       const visVids = allVideos.filter(x => getComputedStyle(x).visibility === "visible")
       if (visVids.length === 1) { v = visVids[0]; deferred = true }
     }
@@ -109,13 +110,31 @@ export function choose(start, player, rows) {
     ensure(player.bv === key.split(":")[1] && /^[1-9]\d{0,19}$/.test(cid) && player.current === cid)
     const valid = list => (list || []).flatMap(u => { try { return [mediaURL(u, site)] } catch { return [] } })
     const cidOk = url => player.playCid ? player.playCid === cid : new RegExp("(?:^|/)" + cid + "(?:-|/|\\.)").test(new URL(url).pathname)
-    const vList = valid(player.video).filter(cidOk), aList = valid(player.audio).filter(cidOk)
+    const vList = [...new Set(valid(player.video).filter(cidOk))], aList = [...new Set(valid(player.audio).filter(cidOk))]
     const vCap = vList.find(u => captured.has(u)), aCap = aList.find(u => captured.has(u))
-    const video = vCap || (player.deferred && aCap ? vList[0] : undefined)
-    const audio = aCap || (player.deferred && vCap ? aList[0] : undefined)
+    const pick = (list, cap, peer) => {
+      if (cap) return cap
+      if (!(player.deferred && peer)) return undefined
+      const peerHost = new URL(peer).hostname
+      return list.find(u => new URL(u).hostname === peerHost) || list[0]
+    }
+    const video = pick(vList, vCap, aCap)
+    const audio = pick(aList, aCap, vCap)
     ensure(video && audio && video !== audio)
+    const fb = (list, chosen) => list.filter(u => u !== chosen).slice(0, 3)
     return {type: "separate", site, meta: {...meta, cid}, files: [
-      {url: video, name: "video.m4s"}, {url: audio, name: "audio.m4s"}]}
+      {url: video, name: "video.m4s", fallbacks: fb(vList, video)},
+      {url: audio, name: "audio.m4s", fallbacks: fb(aList, audio)}]}
+  }
+  if (site === "mux" && /^blob:https:\/\/hlsjs\.video-dev\.org\//.test(player.src || "")) {
+    const m3u8s = [...captured.entries()]
+      .filter(([u, m]) => m.includes("mpegurl") || new URL(u).pathname.toLowerCase().endsWith(".m3u8"))
+      .map(([u]) => u)
+    ensure(m3u8s.length > 0)
+    const roots = new Set(m3u8s.map(u => new URL(u).pathname.split("/").filter(Boolean)[0] || ""))
+    ensure(roots.size === 1)
+    m3u8s.sort((a, b) => new URL(a).pathname.length - new URL(b).pathname.length)
+    return {type: "segmented", site, meta, url: m3u8s[0]}
   }
   if (player.aweme) ensure("dy:" + player.aweme === key)
   ensure(/^https:/.test(player.src))

@@ -103,3 +103,33 @@ test("deferred Bilibili background tab pairs same-playinfo CID track and ignores
   assert.equal(plan.files[1].url, a)
   assert.throws(() => choose(keyOf(href), {...cur, deferred:false}, [{url:v}]), /AMBIGUOUS/)
 })
+
+test("Douyin short link intermediate iesdouyin redirect and landing", () => {
+  assert.equal(keyOf("https://v.douyin.com/pTvjaKlDFVo/"), "short")
+  assert.equal(keyOf("https://www.iesdouyin.com/share/video/7715725551889042751/?region=CN"), "short")
+  const landed = {...p, href:"https://www.douyin.com/video/7715725551889042751?previous_page=app_code_link"}
+  assert.equal(choose("short", landed, [{url:p.src}]).meta.key, "dy:7715725551889042751")
+  assert.throws(() => choose("short", {...p, href:"https://www.iesdouyin.com/share/video/7715725551889042751/"}, [{url:p.src}]), /AMBIGUOUS/)
+})
+
+test("HLS demo MSE blob player picks master mux m3u8 from captured rows", () => {
+  const href = "https://hlsjs.video-dev.org/demo/"
+  assert.equal(keyOf(href), "mux:player")
+  const master = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+  const variant = "https://test-streams.mux.dev/x36xhzz/url_2/193039199_mp4_h264_aac_ld_7.m3u8"
+  const mp = {href, src:"blob:https://hlsjs.video-dev.org/abc", width:1280, height:720, duration:634.5, title:"hls.js demo"}
+  const plan = choose("mux:player", mp, [{url:variant, type:"application/vnd.apple.mpegurl"}, {url:master, type:"application/vnd.apple.mpegurl"}])
+  assert.equal(plan.type, "segmented")
+  assert.equal(plan.url, master)
+})
+
+test("deferred Bilibili prefers same CDN host as captured track and exposes fallbacks", () => {
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=2"
+  const v1 = "https://upos-sz-estgcos.bilivideo.com/77-100.m4s"
+  const v2 = "https://upos-sz-mirrorcos.bilivideo.com/77-100.m4s"
+  const a1 = "https://upos-sz-mirrorcos.bilivideo.com/77-200.m4s"
+  const cur = {...p, href, bv, cid:"77", current:"77", deferred:true, video:[v1, v2], audio:[a1]}
+  const plan = choose(keyOf(href), cur, [{url:a1}])
+  assert.equal(plan.files[0].url, v2)
+  assert.deepEqual(plan.files[0].fallbacks, [v1])
+})
