@@ -5,7 +5,9 @@
 
 把视频变成带时间戳的文字稿，按秒查看画面。可在命令行直接使用，也可以接入支持 MCP 的 AI 客户端。字幕优先，没有字幕时在本机转写。
 
-**这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。上游项目的致谢与 [MIT 许可证](LICENSE)、[第三方声明](NOTICE) 均已保留。
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
+
+**这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。本项目采用 [MITNC-1.1 许可证](LICENSE)；上游项目的致谢与 [上游 MIT 许可证及第三方声明](THIRD_PARTY_NOTICES.md)、[第三方声明](NOTICE) 均已保留。
 
 [English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md) · [DSH 插件](docs/09-dsh-integration.md) · [多客户端共享桥接](docs/10-shared-bridge.md)
 
@@ -211,7 +213,7 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 
 ## DeepSeek Harness (DSH) Plugin
 
-Windows · DSH 0.2.2-rc.3 · web profile · Tools & Capabilities · MIT
+Windows · DSH 0.2.2-rc.3 · web profile · Tools & Capabilities · MITNC-1.1
 
 DeepSeek Harness can also use KinoLens through the `kinolens-dsh` plugin, which bundles the KinoLens skill and starts the local MCP server.
 

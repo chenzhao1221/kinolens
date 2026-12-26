@@ -8,7 +8,8 @@ version = "0.2.1"
 description = "Let AI watch videos: local files or YouTube/Bilibili URLs -> timestamped transcript + keyframes + contact sheets. Offline, no API key. MCP server + CLI + agent skill."
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
+license = "LicenseRef-MITNC-1.1"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "chenzhao1221" }]
 keywords = ["mcp", "mcp-server", "model-context-protocol", "video", "video-analysis", "watch-video", "transcript", "keyframes", "whisper", "faster-whisper", "youtube", "bilibili", "offline", "claude-desktop", "claude-code", "cursor", "cline", "windsurf", "agent-skills"]
 classifiers = [

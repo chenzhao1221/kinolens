@@ -55,7 +55,7 @@ $dsh = 'H:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd'
 
 插件在宿主权限下运行，读取环境、安装路径及桥接配置，启动本机检查和 MCP 子进程。只使用可信安装源和可执行文件。工具调用受宿主授权控制。本地分析读取指定媒体并写入分析输出。刷新或缓存到期可能清理结果。浏览器安装涉及当前用户 Native Messaging 注册，获准的页面分析会使用浏览器会话、网络和下载目录。模型下载、URL 处理也需要网络。返回的文件名、转写和图像可能进入 DSH 模型上下文。默认 cloud_video_policy=ask_first、allow_media_export=false。详见[隐私说明](privacy.md)。
 
-插件与核心为 [MIT](../LICENSE)，保留[第三方声明](../NOTICE)。插件仅用 Node 内置模块。核心单独安装 mcp、faster-whisper、imageio-ffmpeg、Pillow、av、yt-dlp 和 Windows pywin32，版本见 [pyproject.toml](../pyproject.toml)。FFmpeg、模型、可选 CUDA 和 Vulkan 后端各自适用其许可，分发二进制前单独复核。
+插件与核心为 [MITNC-1.1](../LICENSE)，保留[上游 MIT 许可与第三方声明](../THIRD_PARTY_NOTICES.md)及[第三方声明](../NOTICE)。插件仅用 Node 内置模块。核心单独安装 mcp、faster-whisper、imageio-ffmpeg、Pillow、av、yt-dlp 和 Windows pywin32，版本见 [pyproject.toml](../pyproject.toml)。FFmpeg、模型、可选 CUDA 和 Vulkan 后端各自适用其许可，分发二进制前单独复核。
 
 ## 验收记录
 

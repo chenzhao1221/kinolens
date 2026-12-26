@@ -1,8 +1,10 @@
 KinoLens (影镜) — third-party notices
 =====================================
 
-KinoLens is released under the MIT License (see LICENSE).
+KinoLens is released under the MIT + No Capture License (MITNC-1.1)
+(SPDX-License-Identifier: LicenseRef-MITNC-1.1; see LICENSE).
 Copyright (c) 2026 chenzhao1221 and contributors.
+The upstream yueying MIT License is preserved in THIRD_PARTY_NOTICES.md.
 
 This project is derived from the upstream open-source project yueying
 (https://github.com/vsh5dvsch7-png/yueying), released under the MIT License,

@@ -4,7 +4,7 @@
   "version": "0.2.1",
   "description": "Let AI watch videos: local files or YouTube/Bilibili URLs -> timestamped transcript + keyframes + contact sheets. Offline, no API key. MCP server (see .mcp.json) + agent skill.",
   "author": { "name": "chenzhao1221", "url": "https://github.com/chenzhao1221" },
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.1",
   "keywords": ["mcp", "mcp-server", "video", "video-analysis", "watch-video", "transcript", "keyframes", "whisper", "faster-whisper", "youtube", "bilibili", "offline", "agent-skills"],
   "skills": "./src/kinolens/"
 }
