@@ -42,13 +42,13 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 - **升级已有扩展**：本版扩展新增 `https://api.bilibili.com/*` 与 `https://aisubtitle.hdslb.com/*` 两个权限（仅用于在本机读取 B 站作品的字幕列表和字幕正文），以及 `https://b23.tv/*` 权限（用于打开 B 站短链并跳转到落地页后嗅探）。更新后执行 `Prepare`，请用户在扩展页刷新 KinoLens 扩展并确认新增权限，不要代替用户点击确认。
 - **多客户端共享 Broker**：同一 Windows 用户下的多个 Agent 客户端（WorkBuddy、Codex、Claude Code、DSH 等）各自按原有 stdio 配置启动浏览器模式 MCP，会自动通过本机 Named Pipe 共享一个本地 Broker，无需修改客户端命令、手动启停服务或开放端口。`Check` 会分别报告 Broker、协议、Native Host、扩展在线和客户端数；若旧版独占式 MCP 仍占用主管道，会报告 `BRIDGE_LEGACY_CONFLICT`，提示用户正常重启该旧客户端，不强杀进程。详见 [共享桥接说明](docs/10-shared-bridge.md)。
-- **DeepSeek Harness（DSH）**：用户使用 DSH 时，可改为安装 `kinolens-dsh` 插件（在仓库根目录 `npm.cmd pack --ignore-scripts` 生成 tgz，再执行 `dsh plugin --profile web add "<tgz 绝对路径>" --offline`）。插件自带 Skill 并启动本机 MCP，核心仍是上面安装的同一 Python 环境；仅验证过 Windows + DSH 0.2.2-rc.3 + web profile。安装、检查与卸载见 [DSH 接入说明](docs/09-dsh-integration.md)。
+- **DeepSeek Harness（DSH）**：用户使用 DSH 时，可改为安装 `kinolens-dsh` 插件（在仓库根目录 `npm.cmd pack --ignore-scripts` 生成 tgz，再执行 `dsh plugin --profile web add "<tgz 绝对路径>" --offline`）。插件自带 Skill 并启动本机 MCP，核心仍是上面安装的同一 Python 环境；已在 Windows + DSH 0.2.2-rc.3（web profile）验证。安装、检查与卸载见 [DSH 接入说明](docs/09-dsh-integration.md)。
 
 **普通或本地受限模式**可运行 `& $py -m kinolens mcp --check` 检查入口，检查实际工具列表和 `list_videos`。需要准备语音模型时用 `& $py -m kinolens mcp --setup`，核对模型与冒烟结果，区分失败和跳过。入口检查不代表转写已验证。若要端到端验证，用已获准的本地样片。不要为检测视频能力把整片发到云端。
 
 ## 3. 第一条安装完成回复
 
-通过所选环境的检测后，按 [Skill 的首次回复流程](src/kinolens/skill/SKILL.md) 运行 `& $py -m kinolens config offer`。仅在 `ask_user=true` 时，**在同一条完成回复中**展示首次偏好设置并邀请一次作答。`offer` 返回结构化 `questions`（选项、说明、默认值、自定义输入类型、`cli_flag`）与 `display`；宿主支持原生交互式提问卡片时优先用原生组件渲染，不支持时回退到一条集中式纯文本选项（带齐全部选项和默认值，见下方模板）。替换为输出中的实际值，保留升级前已有选择。不成功时先说明哪项检测未通过，不标记为已提示。
+若用户准备长期在日常对话中使用，建议在通过所选环境的检测后的首次完成回复中运行 `& $py -m kinolens config offer`，一次性确认 5 项偏好（纯 CLI 临时试用可跳过）；按 [Skill 的首次回复流程](src/kinolens/skill/SKILL.md) 展示。仅在 `ask_user=true` 时，**在同一条完成回复中**展示首次偏好设置并邀请一次作答。`offer` 返回结构化 `questions`（选项、说明、默认值、自定义输入类型、`cli_flag`）与 `display`；宿主支持原生交互式提问卡片时优先用原生组件渲染，不支持时回退到一条集中式纯文本选项（带齐全部选项和默认值，见下方模板）。替换为输出中的实际值，保留升级前已有选择。不成功时先说明哪项检测未通过，不标记为已提示。
 
 > KinoLens（影镜）已安装，［已验证的检测结果］。理解方式默认 auto 智能选择，也可选 local 本地转写加按需抽帧，或 native 优先宿主原生理解。浏览器工作区为［workspace 绝对路径］，可换本地目录。原片 30 分钟、结果 30 天、容量 20 GiB。原片导出默认关闭，开启后仍需明确要求。云端理解默认首次发送完整视频前询问，可选始终允许、每次询问、始终禁止，传输整片可能消耗额度。回复“全部默认”或一句话说想改的几项就行。
 
@@ -62,4 +62,4 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 - 浏览器 `watch_video(url,refresh_media=false,media_mode=null,quality=null)` 返回 job_id 和 state。纯文字或总结任务可传 `media_mode="text_only"`：优先使用平台字幕，没有字幕时只下载音轨转写。`quality` 可选 `standard`（默认）、`ocr`、`high` 或具体清晰度。已有纯文字或低清结果后需要画面或更高清晰度时，用 `watch_video(url,refresh_media=true)` 按需补拉，复用已有文字，不重复转写。用 `get_job_status(job_id)` 轮询 QUEUED、OPENING_TAB、SNIFFING、DOWNLOADING、VERIFYING、INDEXING，直到 READY、FAILED 或 CANCELED。取消用 `cancel_job(job_id)`。READY 时 `get_transcript(job_id,start_sec,end_sec)` 返回 segments 和 next_cursor，`get_frames(job_id,timestamps=[1])` 返回时间 JSON 与 JPEG。原片到期可继续读取分析，缺帧会报 MEDIA_EXPIRED；此前只获取了字幕或音轨、尚未获取视频时，取帧报 VIDEO_NOT_FETCHED，两者含义不同。MEDIA_EXPIRED 无授权不要重新获取。
 - 普通模式 `watch_video(video,mode="lean")` 返回 RUNNING、DONE 或 ERROR 文本。RUNNING 用相同 video 继续等。DONE 后用 video_id 调 `get_transcript(video,start,end)`、`search_transcript(video,query)`、`get_frame_at(video,time)`。已有预生成画面时用 `get_frames(video,kind="grids")`，另有 `list_videos()`。没有浏览器任务状态工具。
-- `export_media(job_id,directory,confirm=true)` 仅属于显式开启导出的浏览器模式。用户须有处理和保存该媒体的权利，并明确指定本次导出。仅复制有效原片到工作区外已有本地目录，不覆盖，文件由用户自行管理。不得批量自动保存或借导出上传。云端授权独立，完整视频输入能力需要另行核实。
+- `export_media(job_id,directory,confirm=true)` 仅属于显式开启导出的浏览器模式。用户须有处理和保存该媒体的权利，并明确指定本次导出。仅复制有效原片到工作区外本地目录（目标目录需已存在，不存在时可先由用户自行创建），不覆盖已有文件，文件由用户自行管理。不得批量自动保存或借导出上传。云端授权独立，完整视频输入能力需要另行核实。

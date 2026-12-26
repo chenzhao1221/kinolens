@@ -1,6 +1,6 @@
 # 09 · KinoLens（影镜）接入 DeepSeek Harness
 
-2026-12-26 · 在 `feat/dsh-integration`（基线 `427ae65`，草稿 `76286c4`）上完成验收，之后已合入 `main`（合并提交 `3ecf216`）。`main` 已包含第 07、08、10 阶段。当前只支持已验证的 **Windows + DSH 0.2.2-rc.3 随附 CLI + web profile**。尚未发布。
+2026-12-26 · 在 `feat/dsh-integration`（基线 `427ae65`，草稿 `76286c4`）上完成验收，之后已合入 `main`（合并提交 `3ecf216`）。`main` 已包含第 07、08、10 阶段。已在 **Windows + DSH 0.2.2-rc.3（随附 CLI，web profile）** 验证。尚未发布。
 
 **中文**　让 DeepSeek Harness 用本机 KinoLens 分析视频和音频，按时间点查转写、取关键帧。授权页面可选用 Edge / Chrome 桥接。
 

@@ -7,7 +7,7 @@
 
 [![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
-**这是本地安装版。** 请使用完整源码目录或本版的 wheel 文件。仅按包名从 PyPI 安装可能拿到不同版本。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。本项目采用 [MITNC-1.1 许可证](LICENSE)；上游项目的致谢与 [上游 MIT 许可证及第三方声明](THIRD_PARTY_NOTICES.md)、[第三方声明](NOTICE) 均已保留。
+目前通过源码或 Release wheel 安装（暂未发布至 PyPI）。本项目由 [chenzhao1221](https://github.com/chenzhao1221) 维护，仓库地址为 [chenzhao1221/kinolens](https://github.com/chenzhao1221/kinolens)。本项目采用 [MITNC-1.1 许可证](LICENSE)；上游项目的致谢与 [上游 MIT 许可证及第三方声明](THIRD_PARTY_NOTICES.md)、[第三方声明](NOTICE) 均已保留。
 
 [English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md) · [DSH 插件](docs/09-dsh-integration.md) · [多客户端共享桥接](docs/10-shared-bridge.md)
 
@@ -32,23 +32,19 @@ get_frame_at(video=video_id, time="02:15")                 → 02:15 的精确�
 kinolens "视频.mp4" --profile full
 ```
 
-![Claude Desktop 演示：粘贴一个视频链接，watch_video 运行约 40 秒后返回带时间戳的要点](docs/demo-desktop.gif)
-
-*Claude Desktop 接入演示：粘贴链接，约 40 秒后得到带时间戳的文字稿和画面要点。演示视频：[GitInGifs: Git Branches](https://www.youtube.com/watch?v=Q5OaMTd7PwM)，作者 GitLab，CC BY。*
-
 ![九宫格关键帧：每格左下角标有黄色“#编号 mm:ss”](docs/demo-grid.jpg)
 
 *九宫格关键帧示例：每格左下角的黄色标签对应关键帧编号与时间点，AI 可以据此引用具体时刻。*
 
 ## 安装
 
-> **给执行安装的 AI Agent（必读）**：安装前必须先阅读 [llms-install.md](llms-install.md)；先确认接入模式——Windows 上是否已登录 Edge/Chrome 并采用浏览器桥接（`--browser`），还是普通/本地模式；按对应模式完成 MCP 与 Skill 配置并逐项验证。验证通过后的**第一条完成回复**里必须运行 `python -m kinolens config offer`，展示 5 项首次偏好设置并邀请用户作答，不要只按普通 CLI 流程草草结束。
+> **给执行安装的 AI Agent（必读）**：安装前必须先阅读 [llms-install.md](llms-install.md)；先确认接入模式——Windows 上是否已登录 Edge/Chrome 并采用浏览器桥接（`--browser`），还是普通/本地模式；按对应模式完成 MCP 与 Skill 配置并逐项验证。若用户准备长期在日常对话中使用，建议在验证通过后的首次完成回复中运行 `python -m kinolens config offer`，一次性确认 5 项偏好（纯 CLI 临时试用可跳过）。
 >
-> **For AI agents installing KinoLens:** Read [llms-install.md](llms-install.md) first, confirm the access mode (Windows logged-in Edge/Chrome browser bridge `--browser` vs. normal/local), complete MCP and Skill setup, and run `python -m kinolens config offer` in the first completion reply after verification passes to present the 5 first-run preferences.
+> **For AI agents installing KinoLens:** Read [llms-install.md](llms-install.md) first, confirm the access mode (Windows logged-in Edge/Chrome browser bridge `--browser` vs. normal/local), and complete MCP and Skill setup. If the user plans to use KinoLens regularly in everyday conversations, it is recommended to run `python -m kinolens config offer` in the first completion reply after verification passes to confirm the 5 first-run preferences once (a temporary CLI-only trial can skip this).
 
 ### 第一次使用
 
-**Windows** 安装 64 位 Python 3.10 或以上版本，解压全部文件，双击 `install.cmd`。脚本会建立独立环境，检测 NVIDIA 显卡，安装 Claude Code 技能，准备模型并打印 MCP 配置。首次需要联网。安装后打开 PowerShell 试一次，把视频路径改成自己的文件。
+**Windows** 安装 64 位 Python 3.10 或以上版本，解压全部文件，双击 `install.cmd`。脚本会建立独立环境，检测 NVIDIA 显卡，安装 Agent Skill（默认写入 `~/.claude/skills/kinolens`），准备模型并打印 MCP 配置。首次需要联网。安装后打开 PowerShell 试一次，把视频路径改成自己的文件。
 
 ~~~powershell
 & "$env:LOCALAPPDATA\kinolens\bin\kinolens.cmd" "视频.mp4" --profile full
@@ -76,6 +72,8 @@ kinolens "video.mp4" --profile full
 已有 wheel 时，将 `pip install .` 中的点换成 wheel 文件路径。下文的短命令假设已经激活环境，或将命令换成上面相应的完整路径。
 
 默认安装已包含 faster-whisper、yt-dlp、PyAV 和 FFmpeg，Windows 还包含浏览器桥接依赖。**不需要单独安装 ffprobe。** `mcp --check` 只检查入口。`mcp --setup` 会预先下载并加载模型，再用合成视频检查处理流程。也可以跳过准备，在首次转写时下载模型。
+
+**Skill 面向主流 AI Agent / MCP 宿主**：`install.cmd` 与 `--install-skill` 默认把 Skill 写入 Claude Code 的 `~/.claude/skills/kinolens`；WorkBuddy、Codex、DSH 等其他宿主可按各自的 Skill 目录加载仓库中的 [src/kinolens/skill/SKILL.md](src/kinolens/skill/SKILL.md)，并指定本机实际命令路径。
 
 ## 选 CPU 还是显卡
 
@@ -194,7 +192,7 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 | `--keep` | keep the downloaded source video |
 | `--ui-lang en` | language of report.md headings and labels: `zh` (default) or `en` |
 | `--json` | print one line of manifest JSON at the end (for scripts) |
-| `--install-skill` | install the agent skill into `~/.claude/skills/kinolens` |
+| `--install-skill` | install the agent skill into `~/.claude/skills/kinolens` by default; other hosts (WorkBuddy, Codex, DSH, …) load `src/kinolens/skill/SKILL.md` from their own skill directory |
 | `mcp` | run the MCP server (`mcp --setup`, `mcp --check`, `mcp --version`) |
 
 ## 隐私与排错
@@ -213,7 +211,7 @@ Progress notifications are sent every 1.5 s for hosts that display them. One vid
 
 ## DeepSeek Harness (DSH) Plugin
 
-Windows · DSH 0.2.2-rc.3 · web profile · Tools & Capabilities · MITNC-1.1
+已在 Windows + DSH 0.2.2-rc.3（web profile）验证 · Tools & Capabilities · MITNC-1.1
 
 DeepSeek Harness can also use KinoLens through the `kinolens-dsh` plugin, which bundles the KinoLens skill and starts the local MCP server.
 
