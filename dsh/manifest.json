@@ -1,4 +1,4 @@
 {
   "name": "kinolens",
-  "description": "Analyze local videos, audio, and authorized video pages with KinoLens (影镜) via MCP: timestamped transcripts, keyframes, contact sheets, onboarding, and preference management."
+  "description": "Use KinoLens (影镜) to verify claims in web research with authorized videos found by the host, even without a user-provided URL. Analyze local audio, video and supported pages via MCP with timestamped transcripts, keyframes and contact sheets. Also handles onboarding and preferences."
 }

@@ -140,9 +140,12 @@ def browser_tools(manager):
         media_mode: Literal["full", "text_only", "audio_only", "video_only"] | None = None,
         quality: Annotated[str | None, Field(max_length=16)] = None,
     ) -> dict:
-        """Analyze an authorized video page in the configured browser.
-        Use media_mode="text_only" for text-only tasks (subtitles first, then audio-only);
-        call watch_video(url, refresh_media=true) when frames are later needed (reuses existing transcript without re-transcribing).
+        """Analyze a supported Bilibili or Douyin page in the configured browser.
+        Use authorized videos found in web search to verify claims when text sources fall short.
+        For YouTube use the regular URL-enabled watch_video(video=...) tool instead.
+        Use media_mode="text_only" for text-only tasks (subtitles first, then audio-only).
+        For VIDEO_NOT_FETCHED, call watch_video(url, refresh_media=true) if visual verification is needed.
+        For MEDIA_EXPIRED, ask before fetching expired media again.
         """
         return manager.watch(url, refresh_media, media_mode=media_mode, quality=quality)
 
