@@ -22,6 +22,7 @@ export function keyOf(url) {
   if (id && u.hostname === "www.douyin.com") return "dy:" + id[1]
   if ((u.hostname === "v.douyin.com" && /^\/[\w-]+\/?$/.test(u.pathname)) ||
       (u.hostname === "www.iesdouyin.com" && /^\/share\/video\/[0-9]{1,24}\/?$/.test(u.pathname))) return "short"
+  if (u.hostname === "b23.tv" && /^\/[\w-]+\/?$/.test(u.pathname)) return "short:bili"
   const bv = u.pathname.match(/^\/video\/(BV[A-Za-z0-9]{10})\/?$/)
   const p = u.searchParams.get("p") ?? "1"
   if (bv && u.hostname === "www.bilibili.com" && /^[1-9]\d{0,4}$/.test(p) &&
@@ -216,7 +217,9 @@ function buildFallbacks(track, chosenUrl, captured, allowUnobserved) {
 
 export function choose(start, player, rows, options = {}) {
   const key = keyOf(player.href)
-  ensure(start === "short" ? key.startsWith("dy:") : key === start)
+  ensure(start === "short" ? key.startsWith("dy:")
+    : start === "short:bili" ? key.startsWith("bili:")
+    : key === start)
   ensure(!player.encrypted, "UNSUPPORTED_STREAM_TYPE")
   const site = key.split(":")[0]
   const allowDeferred = !!player.deferred && (site === "dy" || site === "mux")

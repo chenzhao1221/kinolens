@@ -43,7 +43,8 @@ function belongs(j, url) {
   try {
     const key = keyOf(url)
     if (j.landed) return key === j.landed
-    return key === j.start || (j.start === "short" && key.startsWith("dy:"))
+    return key === j.start || (j.start === "short" && key.startsWith("dy:")) ||
+      (j.start === "short:bili" && key.startsWith("bili:"))
   } catch { return false }
 }
 async function guard(j) {
@@ -61,6 +62,7 @@ async function open(j) {
   ensure(muted.mutedInfo?.muted && !muted.active, "TAB_RELEASED")
   const condition = {tabIds:[tab.id], resourceTypes:["main_frame"]}
   const regexFilter = j.start.startsWith("bili:") ? "^https://www\\.bilibili\\.com/video/BV[a-zA-Z0-9]{10}/?([?#].*)?$"
+    : j.start === "short:bili" ? "^https://(b23\\.tv/[a-zA-Z0-9_-]+/?|www\\.bilibili\\.com/video/BV[a-zA-Z0-9]{10}/?)([?#].*)?$"
     : j.start.startsWith("mux:") ? "^https://(test-streams\\.mux\\.dev/|hlsjs\\.video-dev\\.org/demo/)$"
     : "^https://(v\\.douyin\\.com/[a-zA-Z0-9_-]+|www\\.iesdouyin\\.com/share/video/[0-9]+|www\\.douyin\\.com/video/[0-9]+)/?([?#].*)?$"
   await dnr.updateSessionRules({removeRuleIds:ruleIds, addRules:[

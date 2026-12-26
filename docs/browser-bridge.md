@@ -140,6 +140,7 @@ $browser = "Edge"   # Chrome 用户改为 "Chrome"
 |---|---|---|
 | `https://www.douyin.com/video/<1–24 位数字>`（也接受 `douyin.com`） | `https://www.douyin.com/video/<id>` | `dy:<id>` |
 | `https://v.douyin.com/<3–40 位字母、数字、_、->` | `https://v.douyin.com/<码>/` | 提交时未知，落地后为 `dy:<id>` |
+| `https://b23.tv/<3–40 位字母、数字、_、->` | `https://b23.tv/<码>/` | 提交时未知，落地后为 `bili:<BV>:<N>` |
 | `https://www.bilibili.com/video/BV<10 位>/<可选 ?p=N>`（也接受 `bilibili.com`） | `https://www.bilibili.com/video/BV<10 位>/?p=<N>`，缺省 `p=1` | `bili:<BV>:<N>` |
 | `https://hlsjs.video-dev.org/demo/` | 原样 | 落地后为 `mux:player` |
 | `https://test-streams.mux.dev/` | 原样 | 落地后为 `mux:player`（该页是静态目录页，按设计拒绝） |
@@ -260,6 +261,7 @@ QUEUED → OPENING_TAB → SNIFFING → DOWNLOADING → VERIFYING → INDEXING �
 |---|---|---|
 | 抖音普通作品页 `www.douyin.com/video/<id>` | 通过（3 个样本，约 10 s / 110 s / 390 s） | 后台静默下载、Vulkan 转写、取帧、自动关页、下载目录零残留 |
 | 抖音短链 `v.douyin.com` | 通过（1 个样本） | 两跳 `v.douyin.com` → `www.iesdouyin.com/share/video/<id>/` → `www.douyin.com/video/<id>`，落地 key `dy:<id>` |
+| B 站短链 `b23.tv` | 已放行（白名单与扩展跳转校验，自动化测试覆盖） | `b23.tv/<码>` → `www.bilibili.com/video/BV<10位>`，落地 key `bili:<BV>:<N>` |
 | B 站单 P | 通过 | 音视频双轨分别下载，本地无损合并为 `source.mp4` |
 | B 站同一 BV 的分 P | 通过（P1、P2） | 缓存 key 含 P，P1 与 P2 的 key、cid、文件、时长、音轨相互独立 |
 | 公网 HLS 点播页 `https://hlsjs.video-dev.org/demo/` | 通过 | 默认流为 MPEG-TS 分片，分块拉取后重封装为 `source.mp4` |

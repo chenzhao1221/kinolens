@@ -1,8 +1,7 @@
 # KinoLens（影镜）
 
-> **给执行安装的 AI Agent（必读）**：安装前必须先阅读 [llms-install.md](llms-install.md)；先确认接入模式——Windows 上是否已登录 Edge/Chrome 并采用浏览器桥接（`--browser`），还是普通/本地模式；按对应模式完成 MCP 与 Skill 配置并逐项验证。验证通过后的**第一条完成回复**里必须运行 `python -m kinolens config offer`，展示 5 项首次偏好设置并邀请用户作答，不要只按普通 CLI 流程草草结束。
->
-> **For AI agents installing KinoLens:** Read [llms-install.md](llms-install.md) first, confirm the access mode (Windows logged-in Edge/Chrome browser bridge `--browser` vs. normal/local), complete MCP and Skill setup, and run `python -m kinolens config offer` in the first completion reply after verification passes to present the 5 first-run preferences.
+> **把视频链接发给 AI，让它自己去看。**
+> 无需手动下载、上传或整理字幕。KinoLens 让 AI Agent 直接阅读视频内容、查找关键画面，并定位到具体时间点。
 
 把视频变成带时间戳的文字稿，按秒查看画面。可在命令行直接使用，也可以接入支持 MCP 的 AI 客户端。字幕优先，没有字幕时在本机转写。
 
@@ -10,7 +9,42 @@
 
 [English quick start](#english-quick-start) · [浏览器桥接](docs/browser-bridge.md) · [给 Agent 的安装指南](llms-install.md) · [开发文档](docs/development.md) · [DSH 插件](docs/09-dsh-integration.md) · [多客户端共享桥接](docs/10-shared-bridge.md)
 
-## 第一次使用
+## 实际使用
+
+把 B 站、抖音（含 `v.douyin.com`、`b23.tv` 短链）、YouTube 链接或本地视频文件交给接入 KinoLens 的 AI，直接提问即可：
+
+- “这个视频讲了什么？给我 3 个带时间点的要点。”
+- “视频第 2 分钟画面里显示的参数是什么？帮我抽那一帧看看。”
+- “找一下教程里配置代理的那一段，定位到具体时间点。”
+
+AI 会调用 `watch_video` 读取文字，必要时用 `get_frame_at` / `get_frames` 查看指定时刻的画面：
+
+```text
+watch_video(video="https://www.bilibili.com/video/BV...") → 带 [mm:ss] 时间戳的文字稿
+get_frame_at(video=video_id, time="02:15")                 → 02:15 的精确画面与周围文字
+```
+
+也可以在命令行直接处理本地文件：
+
+```powershell
+kinolens "视频.mp4" --profile full
+```
+
+![Claude Desktop 演示：粘贴一个视频链接，watch_video 运行约 40 秒后返回带时间戳的要点](docs/demo-desktop.gif)
+
+*Claude Desktop 接入演示：粘贴链接，约 40 秒后得到带时间戳的文字稿和画面要点。演示视频：[GitInGifs: Git Branches](https://www.youtube.com/watch?v=Q5OaMTd7PwM)，作者 GitLab，CC BY。*
+
+![九宫格关键帧：每格左下角标有黄色“#编号 mm:ss”](docs/demo-grid.jpg)
+
+*九宫格关键帧示例：每格左下角的黄色标签对应关键帧编号与时间点，AI 可以据此引用具体时刻。*
+
+## 安装
+
+> **给执行安装的 AI Agent（必读）**：安装前必须先阅读 [llms-install.md](llms-install.md)；先确认接入模式——Windows 上是否已登录 Edge/Chrome 并采用浏览器桥接（`--browser`），还是普通/本地模式；按对应模式完成 MCP 与 Skill 配置并逐项验证。验证通过后的**第一条完成回复**里必须运行 `python -m kinolens config offer`，展示 5 项首次偏好设置并邀请用户作答，不要只按普通 CLI 流程草草结束。
+>
+> **For AI agents installing KinoLens:** Read [llms-install.md](llms-install.md) first, confirm the access mode (Windows logged-in Edge/Chrome browser bridge `--browser` vs. normal/local), complete MCP and Skill setup, and run `python -m kinolens config offer` in the first completion reply after verification passes to present the 5 first-run preferences.
+
+### 第一次使用
 
 **Windows** 安装 64 位 Python 3.10 或以上版本，解压全部文件，双击 `install.cmd`。脚本会建立独立环境，检测 NVIDIA 显卡，安装 Claude Code 技能，准备模型并打印 MCP 配置。首次需要联网。安装后打开 PowerShell 试一次，把视频路径改成自己的文件。
 
@@ -75,6 +109,11 @@ Vulkan 后端及预编译包适配自上游项目（致谢与许可证见 [NOTIC
 - **多客户端共享**：同一 Windows 用户下的多个 Agent 客户端各自运行浏览器模式 MCP，通过本机 Named Pipe 自动共享一个本地 Broker，不开放 TCP 端口。相同的兼容任务只采集一次，一个客户端取消不影响其他客户端；关键帧和转写缓存在读取期间受租约保护，不会被清理。详见[性能说明](docs/08-performance.md)和[共享桥接说明](docs/10-shared-bridge.md)。
 
 ## English quick start
+
+> **Send a video link to your AI and let it watch.**
+> No manual download, upload or subtitle wrangling. KinoLens lets AI agents read video content, find key frames, and locate exact timestamps.
+
+Ask your connected agent about any Bilibili, Douyin (including `v.douyin.com` / `b23.tv` short links), YouTube or local video. It calls `watch_video` for timestamped text and `get_frame_at` / `get_frames` for exact moments.
 
 Use this local source tree or its wheel, with Python 3.10+ in a virtual environment. Run `python -m pip install .`, then `kinolens mcp --setup`. On Windows you can also run `install.cmd` from the extracted folder. Use the absolute command printed by setup in your MCP client.
 

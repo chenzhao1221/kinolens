@@ -85,7 +85,8 @@ def call(app, name, **args):
 
 @pytest.mark.parametrize("url", ["C:/test.mp4", "https://127.0.0.1", "https://www.douyin.com@evil.com/video/123",
                                  "https://evil@www.douyin.com/video/123", "http://www.douyin.com/video/123",
-                                 "https://www.bilibili.com/video/BV1234567890/?p=2&p=3", "file:///secret"])
+                                 "https://www.bilibili.com/video/BV1234567890/?p=2&p=3", "file:///secret",
+                                 "http://b23.tv/AbC123", "https://b23.tv@evil.com/AbC123", "https://b23.tv/"])
 def test_url(url):
     with pytest.raises(Failure, match="DOMAIN_NOT_ALLOWED"):
         page(url)
@@ -96,6 +97,15 @@ def test_canonical():
     assert page(b)[1] != page(b + "?p=2")[1]
     assert page(URL + "?extra=secret")[0] == URL
     assert page("https://v.douyin.com/Abc/")[1] is None
+    assert page("https://b23.tv/AbC123") == ("https://b23.tv/AbC123/", None)
+    assert page("https://b23.tv/AbC123/?share_source=copy") == ("https://b23.tv/AbC123/", None)
+
+
+def test_b23_short_link_requires_bilibili_landing(mgr):
+    jid = mgr.watch("https://b23.tv/AbC123")["job_id"]
+    mgr.link.inbox.put(dict(type="FILE_READY", key="dy:123", title="t", duration=24,
+                             files=[dict(path="x", name="raw.mp4", bytes=1, id=1)]))
+    assert wait(mgr, jid)["error"]["code"] == "AMBIGUOUS_MEDIA"
 
 
 def test_wire():

@@ -954,8 +954,12 @@ class Manager:
                 key = msg.get("key", "")
                 if j.url in ("https://test-streams.mux.dev/", "https://hlsjs.video-dev.org/demo/"):
                     require(key == "mux:player" and t == "END", "AMBIGUOUS_MEDIA")
+                elif j.key:
+                    require(key == j.key, "AMBIGUOUS_MEDIA")
+                elif j.url.startswith("https://b23.tv/"):
+                    require(re.fullmatch(r"bili:BV[A-Za-z0-9]{10}:[1-9][0-9]{0,4}", key), "AMBIGUOUS_MEDIA")
                 else:
-                    require(key == j.key if j.key else re.fullmatch(r"dy:[0-9]{1,24}", key), "AMBIGUOUS_MEDIA")
+                    require(re.fullmatch(r"dy:[0-9]{1,24}", key), "AMBIGUOUS_MEDIA")
                 j.key = key
                 title = msg.get("title", "")
                 j.title = key if re.search(r"(?i)https?:|[/\\]|authorization|cookie|[\x00-\x1f]", title) else title[:180]

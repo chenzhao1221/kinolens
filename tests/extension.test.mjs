@@ -133,6 +133,19 @@ test("Douyin short link intermediate iesdouyin redirect and landing", () => {
   assert.throws(() => choose("short", {...p, href:"https://www.iesdouyin.com/share/video/7715725551889042751/"}, [{url:p.src}]), /AMBIGUOUS/)
 })
 
+test("Bilibili short link b23.tv redirects to BV page and lands on bili key", () => {
+  assert.equal(keyOf("https://b23.tv/AbC123"), "short:bili")
+  assert.equal(keyOf("https://b23.tv/AbC123/"), "short:bili")
+  assert.throws(() => keyOf("https://b23.tv/"), /DOMAIN_NOT_ALLOWED/)
+  const bv = "BV1234567890", href = "https://www.bilibili.com/video/" + bv + "/?p=2"
+  const video = ["https://up.bilivideo.com/77-100.m4s"], audio = ["https://up.bilivideo.com/77-200.m4s"]
+  const rows = [...video, ...audio].map(url => captured(url))
+  const cur = {...p, href, bv, cid:"77", current:"77", video, audio}
+  const plan = choose("short:bili", cur, rows)
+  assert.equal(plan.meta.key, "bili:" + bv + ":2")
+  assert.throws(() => choose("short:bili", p, [{url:p.src}]), /AMBIGUOUS/)
+})
+
 test("HLS demo MSE blob player picks master mux m3u8 from captured rows", () => {
   const href = "https://hlsjs.video-dev.org/demo/"
   assert.equal(keyOf(href), "mux:player")

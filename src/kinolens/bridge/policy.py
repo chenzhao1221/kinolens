@@ -187,6 +187,8 @@ def page(url):
         return "https://www.douyin.com" + path, "dy:" + path[7:]
     if u.netloc == "v.douyin.com" and re.fullmatch("/[a-zA-Z0-9_-]{3,40}", path):
         return "https://v.douyin.com" + path + "/", None
+    if u.netloc == "b23.tv" and re.fullmatch("/[a-zA-Z0-9_-]{3,40}", path):
+        return "https://b23.tv" + path + "/", None
     if u.netloc in ("www.bilibili.com", "bilibili.com") and re.fullmatch("/video/BV[A-Za-z0-9]{10}", path):
         p = q.get("p", ["1"])
         require(len(p) == 1 and re.fullmatch("[1-9][0-9]{0,4}", p[0]), err)

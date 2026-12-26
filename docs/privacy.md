@@ -31,7 +31,7 @@ The following features can use the network:
 
    For Bilibili pages, the extension also reads the video's subtitle list from `https://api.bilibili.com` and the subtitle text (manual or platform AI subtitles) from `https://aisubtitle.hdslb.com`, so the transcript can use platform subtitles instead of local speech recognition. These requests are made by the extension in your browser session only when a Bilibili video is being processed, and the subtitle text stays on your computer. The extension declares exactly these host permissions in `extension/manifest.json`:
 
-   - Pages: `https://www.douyin.com/*`, `https://v.douyin.com/*`, `https://*.douyin.com/*`, `https://www.bilibili.com/*`
+   - Pages: `https://www.douyin.com/*`, `https://v.douyin.com/*`, `https://*.douyin.com/*`, `https://www.bilibili.com/*`, `https://b23.tv/*`
    - Bilibili subtitles: `https://api.bilibili.com/*`, `https://aisubtitle.hdslb.com/*`
    - Media hosts: `https://*.douyinvod.com/*`, `https://*.bytecdn.cn/*`, `https://*.bilivideo.com/*`, `https://*.bilivideo.cn/*`, `https://*.zjcdn.com/*`, `https://*.douyincdn.com/*`
    - Public HLS test streams: `https://test-streams.mux.dev/*`, `https://hlsjs.video-dev.org/*`

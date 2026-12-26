@@ -17,6 +17,7 @@
   "host_permissions": [
     "https://www.douyin.com/*",
     "https://v.douyin.com/*",
+    "https://b23.tv/*",
     "https://www.bilibili.com/*",
     "https://api.bilibili.com/*",
     "https://aisubtitle.hdslb.com/*",

@@ -40,7 +40,7 @@ $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 
 **Windows 浏览器模式**按[部署手册](docs/browser-bridge.md)执行 `.\.venv\Scripts\kinolens-bridge.exe Prepare`，手动加载扩展，再执行同一命令的 `Install`、`Check`。Chrome 三步均加 `-Browser Chrome`，配置命令和 MCP 进程都设置 `KINOLENS_BRIDGE_BROWSER=Chrome`。确认握手、下载目录与 `All checks passed.`。旧扩展首次迁移到固定 ID 时重新加载并注册。两个浏览器分别保留自己的偏好。不把登录票据或媒体地址传给模型。`Check` 为只读检测：若同一用户已有 KinoLens MCP 实例且其状态通道确认桥接在线，会直接通过并说明已有实例；已有实例但无法确认连接时报告 `BRIDGE_BUSY`，权限问题报告 `BRIDGE_PERMISSION`，其他管道异常报告 `BRIDGE_PIPE_ERROR`。不要强制结束用户已有 MCP 进程。
 
-- **升级已有扩展**：本版扩展新增 `https://api.bilibili.com/*` 与 `https://aisubtitle.hdslb.com/*` 两个权限，仅用于在本机读取 B 站作品的字幕列表和字幕正文。更新后执行 `Prepare`，请用户在扩展页刷新 KinoLens 扩展并确认新增权限，不要代替用户点击确认。
+- **升级已有扩展**：本版扩展新增 `https://api.bilibili.com/*` 与 `https://aisubtitle.hdslb.com/*` 两个权限（仅用于在本机读取 B 站作品的字幕列表和字幕正文），以及 `https://b23.tv/*` 权限（用于打开 B 站短链并跳转到落地页后嗅探）。更新后执行 `Prepare`，请用户在扩展页刷新 KinoLens 扩展并确认新增权限，不要代替用户点击确认。
 - **多客户端共享 Broker**：同一 Windows 用户下的多个 Agent 客户端（WorkBuddy、Codex、Claude Code、DSH 等）各自按原有 stdio 配置启动浏览器模式 MCP，会自动通过本机 Named Pipe 共享一个本地 Broker，无需修改客户端命令、手动启停服务或开放端口。`Check` 会分别报告 Broker、协议、Native Host、扩展在线和客户端数；若旧版独占式 MCP 仍占用主管道，会报告 `BRIDGE_LEGACY_CONFLICT`，提示用户正常重启该旧客户端，不强杀进程。详见 [共享桥接说明](docs/10-shared-bridge.md)。
 - **DeepSeek Harness（DSH）**：用户使用 DSH 时，可改为安装 `kinolens-dsh` 插件（在仓库根目录 `npm.cmd pack --ignore-scripts` 生成 tgz，再执行 `dsh plugin --profile web add "<tgz 绝对路径>" --offline`）。插件自带 Skill 并启动本机 MCP，核心仍是上面安装的同一 Python 环境；仅验证过 Windows + DSH 0.2.2-rc.3 + web profile。安装、检查与卸载见 [DSH 接入说明](docs/09-dsh-integration.md)。
 

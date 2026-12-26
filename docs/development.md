@@ -155,6 +155,7 @@ flowchart LR
 - 实测短链跳转链为 `v.douyin.com/<码>/` → `www.iesdouyin.com/share/video/<id>/` → `www.douyin.com/video/<id>`。
 - `policy.page()` 接受 `v.douyin.com` 短链，提交时 key 为 `None`；`acquire()` 在 key 为空时要求扩展返回的 key 匹配 `dy:[0-9]{1,24}`。
 - 扩展侧 `keyOf()` 把 `v.douyin.com/<码>` 和 `www.iesdouyin.com/share/video/<数字>` 都识别为 `short`。`belongs()` 允许短链任务停留在 `short` 页面，或落到 `dy:` 页面；一旦 `landed`，之后只允许落地后的 key。`choose()` 要求短链任务最终页面的 key 以 `dy:` 开头，停在中间跳页面会被判为 `AMBIGUOUS_MEDIA`。
+- B 站短链 `b23.tv/<码>` 同样受支持：`policy.page()` 规范化为 `https://b23.tv/<码>/`（key 为 `None`），扩展侧 `keyOf()` 识别为 `short:bili`，`belongs()` 允许停留在 `b23.tv` 或落到 `bili:` 页面，`choose()` 要求最终页面的 key 以 `bili:` 开头；`acquire()` 仅对 `https://b23.tv/` 开头的任务接受匹配 `bili:BV[A-Za-z0-9]{10}:[1-9][0-9]{0,4}` 的落地 key。DNR 放行正则同时覆盖 `b23.tv/<码>` 与 `www.bilibili.com/video/BV<10位>/`。
 - DNR 规则 7102 的抖音正则是 `^https://(v\.douyin\.com/[a-zA-Z0-9_-]+|www\.iesdouyin\.com/share/video/[0-9]+|www\.douyin\.com/video/[0-9]+)/?([?#].*)?$`。曾使用 `[0-9]{1,24}`，展开后超过 Chromium RE2 的 2 KB 编译内存上限，规则被静默跳过，表现为 `DOWNLOAD_FAILED`。现在改为 `[0-9]+`，位数仍由 `keyOf()` 和 `page()` 校验。**修改任何 DNR `regexFilter` 时都要避免大范围重复展开。**
 - 后台抖音详情页会预加载其他作品的视频。`deferred` 时以唯一可见的 `https` `currentSrc` 为目标，不再要求它命中捕获集合；仍要求 `https:`、站点白名单域名，并在有 `data-aweme-id` 时核对作品 ID。非 `deferred` 时仍要求 `currentSrc` 精确命中捕获集合，并拒绝 `blob:`。
 
